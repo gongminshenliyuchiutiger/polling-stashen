@@ -3,17 +3,37 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0">
+    <meta name="description" content="投開票所選務實境教學系統：透過互動式 3D 空間配置、法定標準作業程序（SOP）與雙人唱計票語音模擬，深入掌握投開票所每一站點職務。">
     <title>投開票所選務實境教學系統｜3D 互動導覽教材</title>
-    <!-- Font Awesome 6 Free CDN (全面採用 Font Awesome 圖示) -->
+    <!-- Google Fonts：繁體中文與等寬數字字體 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@600;700&family=Noto+Sans+TC:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Font Awesome 6 Free CDN -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <!-- 網站樣式表 -->
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
+    <!-- 精品開屏 3D 場景載入轉場 -->
+    <div id="scene-loader" class="scene-loader" aria-live="polite">
+        <div class="loader-card">
+            <div class="loader-emblem">
+                <i class="fa-solid fa-cubes"></i>
+                <span class="loader-ring"></span>
+            </div>
+            <h2>投開票所選務實境教學系統</h2>
+            <p>正在建構 3D 互動空間與選務模型...</p>
+            <div class="loader-bar">
+                <div class="loader-bar-fill"></div>
+            </div>
+        </div>
+    </div>
+
     <!-- 頂部導覽列 -->
     <header class="top-navbar">
         <div class="brand-area">
-            <div class="brand-logo">
+            <div class="brand-logo" aria-hidden="true">
                 <i class="fa-solid fa-cubes"></i>
             </div>
             <div class="brand-titles">
@@ -24,29 +44,29 @@
 
         <!-- 3D 場景模式切換器 -->
         <div class="mode-switcher" role="tablist" aria-label="場景模式切換">
-            <button id="btn-mode-polling" class="mode-btn active" data-mode="polling">
+            <button id="btn-mode-polling" class="mode-btn active" data-mode="polling" role="tab" aria-selected="true">
                 <i class="fa-solid fa-person-booth"></i>
-                <span>投票所之佈置與職務</span>
+                <span>投票所佈置與職務</span>
                 <span class="step-count">8 站</span>
             </button>
-            <button id="btn-mode-counting" class="mode-btn" data-mode="counting">
+            <button id="btn-mode-counting" class="mode-btn" data-mode="counting" role="tab" aria-selected="false">
                 <i class="fa-solid fa-bullhorn"></i>
-                <span>開票所之佈置與職務</span>
+                <span>開票所佈置與職務</span>
                 <span class="step-count">6 站</span>
             </button>
         </div>
 
         <!-- 教學知識庫與測驗快捷按鈕 -->
         <nav class="quick-nav" aria-label="選務教材知識庫選單">
-            <button class="nav-pill-btn" data-modal="modal-workflow">
+            <button class="nav-pill-btn" data-modal="modal-workflow" title="檢視完整標準作業程序時間軸">
                 <i class="fa-solid fa-timeline"></i>
                 <span>作業流程時間軸</span>
             </button>
-            <button class="nav-pill-btn" data-modal="modal-rules">
+            <button class="nav-pill-btn" data-modal="modal-rules" title="檢視六大禁令與無障礙友善規範">
                 <i class="fa-solid fa-universal-access"></i>
                 <span>秩序與無障礙規範</span>
             </button>
-            <button class="nav-pill-btn highlight-quiz" data-modal="modal-quiz">
+            <button class="nav-pill-btn highlight-quiz" data-modal="modal-quiz" title="進行投開票所實務隨堂測驗">
                 <i class="fa-solid fa-graduation-cap"></i>
                 <span>實務隨堂測驗</span>
             </button>
@@ -62,54 +82,113 @@
             <div id="labels-container" class="labels-container"></div>
 
             <!-- 左上角操作提示膠囊 -->
-            <div class="controls-hint">
+            <div id="controls-hint" class="controls-hint" aria-label="3D 視角操作與快捷鍵提示">
                 <span><i class="fa-solid fa-computer-mouse"></i> 左鍵旋轉</span>
                 <span><i class="fa-solid fa-arrows-up-down-left-right"></i> 右鍵平移</span>
                 <span><i class="fa-solid fa-magnifying-glass-plus"></i> 滾輪縮放</span>
-                <span><i class="fa-solid fa-hand-pointer"></i> 點擊人物/標籤查看職務</span>
+                <span class="hint-divider"></span>
+                <span><kbd>←</kbd><kbd>→</kbd> 切換站點</span>
+                <span><kbd>V</kbd> 第一視角</span>
+                <span><kbd>Space</kbd> 模擬</span>
             </div>
 
-            <!-- 開票動態唱票與複唱語音提示氣泡 -->
-            <div id="counting-toast" class="counting-toast hidden">
-                <i class="fa-solid fa-volume-high"></i>
+            <!-- 右上角即時開票看板 HUD (開票所模式專屬，含四步驟流水線與正字筆順特寫) -->
+            <div id="live-tally-hud" class="live-tally-hud hidden" aria-label="即時開票統計看板">
+                <div class="tally-hud-header">
+                    <div class="tally-hud-title">
+                        <span class="live-dot"></span>
+                        <i class="fa-solid fa-chart-simple"></i>
+                        <span>即時開票統計</span>
+                    </div>
+                    <button id="btn-reset-tally" class="tally-reset-btn" title="將記票紙與票數歸零重新演練">
+                        <i class="fa-solid fa-rotate-left"></i>
+                        <span>歸零</span>
+                    </button>
+                </div>
+
+                <!-- 開票四步驟即時流水線指示燈 -->
+                <div id="counting-pipeline-steps" class="counting-pipeline-steps" aria-label="開票標準作業流水線">
+                    <div class="pipe-step" data-stage="0"><span>1</span>檢票</div>
+                    <i class="fa-solid fa-chevron-right pipe-arrow"></i>
+                    <div class="pipe-step" data-stage="1"><span>2</span>唱票</div>
+                    <i class="fa-solid fa-chevron-right pipe-arrow"></i>
+                    <div class="pipe-step" data-stage="2"><span>3</span>記票</div>
+                    <i class="fa-solid fa-chevron-right pipe-arrow"></i>
+                    <div class="pipe-step" data-stage="3"><span>4</span>整票</div>
+                </div>
+
+                <!-- 正字筆順即時特寫顯微畫布 -->
+                <div class="zheng-zoom-box">
+                    <canvas id="zheng-zoom-canvas" width="120" height="120" aria-label="記票正字筆順即時特寫"></canvas>
+                    <div class="zheng-zoom-info">
+                        <div class="zheng-zoom-badge"><i class="fa-solid fa-pen-nib"></i> 記票 · 正字筆順特寫</div>
+                        <div id="zheng-zoom-target" class="zheng-zoom-target">待機中 · 點擊演練</div>
+                        <div id="zheng-zoom-stroke" class="zheng-zoom-stroke">標準五劃：橫➔豎➔橫➔豎➔橫</div>
+                    </div>
+                </div>
+
+                <div id="tally-hud-rows" class="tally-hud-rows"></div>
+                <div class="tally-hud-footer">
+                    <span>累計已開出總票數</span>
+                    <strong id="tally-total-count" class="mono-num">39 票</strong>
+                </div>
+            </div>
+
+            <!-- 頂部動態播報氣泡 (支援開票唱計票語音與投票動線模擬階段) -->
+            <div id="counting-toast" class="counting-toast hidden" role="status" aria-live="polite">
+                <i id="counting-toast-icon" class="fa-solid fa-volume-high"></i>
                 <span id="counting-toast-text">唱票與複唱語音播報準備中...</span>
             </div>
 
-            <!-- 底部中央 3D 視角與模擬控制工具列 -->
-            <div class="scene-toolbar">
-                <button id="btn-view-overview" class="tool-btn" title="恢復全景透視角">
+            <!-- 底部中央 3D 視角與模擬控制工具列 (依模式智慧顯示專屬控制) -->
+            <div class="scene-toolbar" role="toolbar" aria-label="3D 場景控制工具列">
+                <button id="btn-view-overview" class="tool-btn" title="恢復全景透視角 (快捷鍵 R)">
                     <i class="fa-solid fa-camera-rotate"></i>
                     <span>全景視角</span>
                 </button>
-                <button id="btn-view-top" class="tool-btn" title="俯視平面配置圖">
+                <button id="btn-view-top" class="tool-btn" title="俯視平面配置圖 (快捷鍵 T)">
                     <i class="fa-solid fa-map"></i>
                     <span>俯視配置圖</span>
                 </button>
-                <button id="btn-toggle-flow" class="tool-btn active" title="顯示或隱藏動線箭頭">
+                <button id="btn-view-fpv" class="tool-btn fpv-btn" title="切換第一人稱實境導覽，可用 WASD 走動與滑鼠環視 (快捷鍵 V)" aria-pressed="false">
+                    <i class="fa-solid fa-street-view"></i>
+                    <span id="fpv-btn-label">第一視角</span>
+                </button>
+                <button id="btn-toggle-labels" class="tool-btn active" title="顯示或隱藏 3D 空間標籤 (快捷鍵 L)" aria-pressed="true">
+                    <i id="labels-toggle-icon" class="fa-solid fa-tags"></i>
+                    <span>空間標籤</span>
+                </button>
+                <button id="btn-toggle-flow" class="tool-btn active" data-only-mode="polling" title="顯示或隱藏動線箭頭" aria-pressed="true">
                     <i class="fa-solid fa-route"></i>
                     <span>動線標示</span>
                 </button>
-                <button id="btn-toggle-curtain" class="tool-btn curtain-btn" title="掀開或放下圈票處遮簾以展示遮屏內部設備">
+
+                <span class="toolbar-divider" aria-hidden="true"></span>
+
+                <button id="btn-toggle-curtain" class="tool-btn curtain-btn" data-only-mode="polling" title="掀開或放下圈票處遮簾以展示內部設備 (快捷鍵 C)">
                     <i id="curtain-btn-icon" class="fa-solid fa-eye"></i>
                     <span id="curtain-btn-label">掀開遮簾展示</span>
                 </button>
-                <button id="btn-simulate-flow" class="tool-btn sim-highlight" title="動態模擬投票動線或開票唱計票語音播報">
-                    <i class="fa-solid fa-play"></i>
+                <button id="btn-simulate-flow" class="tool-btn sim-highlight" title="動態模擬投票動線或開票唱計票 (快捷鍵 Space)">
+                    <i id="sim-btn-icon" class="fa-solid fa-play"></i>
                     <span id="sim-btn-label">模擬投票動線</span>
                 </button>
-                <button id="btn-voice-demo" class="tool-btn voice-btn" title="立即示範一次唱票與記票複唱語音並劃記正字">
+                <button id="btn-voice-demo" class="tool-btn voice-btn hidden" data-only-mode="counting" title="完整示範一次檢票➔唱票發聲➔持紅筆劃正字➔整票四步驟">
                     <i class="fa-solid fa-microphone-lines"></i>
-                    <span>唱計票語音示範</span>
+                    <span>單票完整演練</span>
                 </button>
-                <button id="btn-voice-toggle" class="tool-btn active" title="開啟或關閉語音播報音效">
+                <button id="btn-voice-toggle" class="tool-btn active hidden" data-only-mode="counting" title="開啟或關閉語音播報音效" aria-pressed="true">
                     <i id="voice-toggle-icon" class="fa-solid fa-volume-high"></i>
                     <span id="voice-toggle-label">語音開啟</span>
                 </button>
-                <button id="btn-emergency-light" class="tool-btn" title="模擬停電時開啟現場輔助照明設備">
+
+                <span class="toolbar-divider" aria-hidden="true"></span>
+
+                <button id="btn-emergency-light" class="tool-btn" title="模擬停電時開啟現場輔助照明設備" aria-pressed="false">
                     <i class="fa-solid fa-bolt-lightning"></i>
                     <span>停電輔助照明</span>
                 </button>
-                <button id="btn-auto-tour" class="tool-btn" title="自動依序巡覽各站點">
+                <button id="btn-auto-tour" class="tool-btn" title="自動依序巡覽各站點" aria-pressed="false">
                     <i class="fa-solid fa-compass"></i>
                     <span>自動導覽</span>
                 </button>
@@ -119,22 +198,31 @@
         <!-- 右側導覽詳情側邊欄 (行動裝置可收合) -->
         <aside id="info-sidebar" class="info-sidebar">
             <button id="btn-mobile-drawer" class="mobile-drawer-handle" aria-label="展開或收合導覽資訊面板">
-                <i class="fa-solid fa-chevron-up" id="drawer-chevron"></i>
-                <span>站點職務與佈置詳情</span>
+                <span class="drawer-grip" aria-hidden="true"></span>
+                <div class="drawer-handle-label">
+                    <i class="fa-solid fa-chevron-up" id="drawer-chevron"></i>
+                    <span>站點職務與佈置詳情</span>
+                </div>
             </button>
 
             <div class="sidebar-inner">
-                <!-- 導覽站點快速切換列 -->
+                <!-- 導覽站點快速切換列 + 學習進度條 -->
                 <div class="station-stepper-bar">
                     <div class="stepper-header">
                         <span><i class="fa-solid fa-location-dot"></i> 實境教學站點清單</span>
-                        <span id="station-progress-text" class="progress-badge">1 / 8</span>
+                        <div class="stepper-badges">
+                            <span id="visited-progress-text" class="visited-badge" title="目前已探索站點數">已探索 1 / 8</span>
+                            <span id="station-progress-text" class="progress-badge mono-num">1 / 8</span>
+                        </div>
+                    </div>
+                    <div class="learning-progress-track" aria-hidden="true">
+                        <div id="learning-progress-fill" class="learning-progress-fill" style="width: 12.5%;"></div>
                     </div>
                     <div id="station-pills-list" class="station-pills-list"></div>
                 </div>
 
                 <!-- 當前選中站點詳細資訊卡 -->
-                <div class="station-detail-card">
+                <div id="station-detail-card" class="station-detail-card">
                     <div class="detail-header">
                         <div id="detail-icon-box" class="detail-icon-box">
                             <i id="detail-icon" class="fa-solid fa-door-open"></i>
@@ -193,14 +281,14 @@
         </div>
     </footer>
 
-    <!-- 左下角可自由拖曳吉祥物 (懸停霓虹彩色發光抖動) -->
-    <div id="draggable-mascot" class="mascot-widget" title="拖曳我到任何地方！懸停觸發霓虹發光抖動">
+    <!-- 左下角可自由拖曳吉祥物 (懸停霓虹彩色發光抖動，雙擊回到原位) -->
+    <div id="draggable-mascot" class="mascot-widget" title="拖曳我到任何地方！雙擊回到右下角原位">
         <div class="mascot-drag-badge">
             <i class="fa-solid fa-arrows-up-down-left-right"></i>
         </div>
         <img src="image/LiyuChillGuy.svg" alt="快樂鯉魚秋老虎吉祥物" class="mascot-img" draggable="false">
         <div class="mascot-tooltip">
-            <i class="fa-solid fa-wand-magic-sparkles"></i> 可自由拖曳移動
+            <i class="fa-solid fa-wand-magic-sparkles"></i> 自由拖曳 · 雙擊歸位
         </div>
     </div>
 
@@ -209,7 +297,7 @@
         <div class="modal-panel">
             <div class="modal-header">
                 <h2 id="modal-workflow-title"><i class="fa-solid fa-timeline"></i> 投票及開票標準作業程序（SOP）總覽</h2>
-                <button class="modal-close-btn" data-close><i class="fa-solid fa-xmark"></i></button>
+                <button class="modal-close-btn" data-close aria-label="關閉視窗"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div class="modal-tabs">
                 <button class="workflow-tab-btn active" data-wf="dayBefore">
@@ -230,8 +318,8 @@
     <div id="modal-rules" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-rules-title">
         <div class="modal-panel">
             <div class="modal-header">
-                <h2 id="modal-rules-title"><i class="fa-solid fa-universal-access"></i> 投開票所秩序維護重點 & 無障礙／友善育兒規範</h2>
-                <button class="modal-close-btn" data-close><i class="fa-solid fa-xmark"></i></button>
+                <h2 id="modal-rules-title"><i class="fa-solid fa-universal-access"></i> 投開票所秩序維護重點 &amp; 無障礙／友善育兒規範</h2>
+                <button class="modal-close-btn" data-close aria-label="關閉視窗"><i class="fa-solid fa-xmark"></i></button>
             </div>
             <div id="rules-content-body" class="modal-body"></div>
         </div>
@@ -242,8 +330,9 @@
         <div class="modal-panel">
             <div class="modal-header">
                 <h2 id="modal-quiz-title"><i class="fa-solid fa-graduation-cap"></i> 投開票所工作人員實務隨堂測驗</h2>
-                <button class="modal-close-btn" data-close><i class="fa-solid fa-xmark"></i></button>
+                <button class="modal-close-btn" data-close aria-label="關閉視窗"><i class="fa-solid fa-xmark"></i></button>
             </div>
+            <div id="quiz-scoreboard" class="quiz-scoreboard"></div>
             <div id="quiz-content-body" class="modal-body"></div>
         </div>
     </div>

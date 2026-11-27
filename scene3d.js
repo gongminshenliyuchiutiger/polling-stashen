@@ -12,8 +12,15 @@ class PollingStation3D {
         this.mode = "polling"; // 'polling' | 'counting'
         this.selectedId = null;
         this.showFlowHelpers = true;
+        this.labelsVisible = true;
         this.emergencyLightMode = false;
         this.simulatingFlow = false;
+        this.firstPersonMode = false;
+        this.fpvKeys = { w: false, a: false, s: false, d: false };
+        this._fpvForward = new THREE.Vector3();
+        this._fpvRight = new THREE.Vector3();
+        this._fpvMove = new THREE.Vector3();
+        this._fpvUp = new THREE.Vector3(0, 1, 0);
         this.curtainsOpen = false;
         this.boothCurtains = [];
 
@@ -22,12 +29,30 @@ class PollingStation3D {
         this.labelElements = new Map();
         this.animatedCharacters = [];
 
-        // 計票模擬狀態
+        // 計票模擬狀態與四步驟開票流水線
         this.tallyCounts = [13, 8, 17, 1];
         this.tallyCanvas = null;
         this.tallyTexture = null;
         this.callingTimer = 0;
+        this.isCountingStepRunning = false;
+        this.activeStrokeAnim = null; // { candidateIdx, strokeIdx, progress }
+        this.countingActors = {};
         this.voterSimProgress = 0;
+        this.lastVoterStage = -1;
+
+        // 預先快取常用向量與路徑點，避免動畫迴圈產生 GC 壓力
+        this._projVec = new THREE.Vector3();
+        this._voterWaypoints = [
+            new THREE.Vector3(-6.6, 0, 8.2), // 1. 入口進入
+            new THREE.Vector3(-6.4, 0, 6.2), // 2. 查驗身分證 & 放手機
+            new THREE.Vector3(-4.6, 0, 1.4), // 3. 領票處簽章領票
+            new THREE.Vector3(-0.2, 0, -2.1), // 4. 2m~2.5m 等候線
+            new THREE.Vector3(0.0, 0, -4.6), // 5. 圈票處遮屏圈票
+            new THREE.Vector3(5.4, 0, -0.8), // 6. 投票匭投票
+            new THREE.Vector3(6.6, 0, 8.2)   // 7. 出口離開
+        ];
+        this._lastHoverCheck = 0;
+        this._hoveredStationId = null;
 
         this.clock = new THREE.Clock();
         this.raycaster = new THREE.Raycaster();
@@ -48,10 +73,10 @@ class PollingStation3D {
         const height = this.container.clientHeight || window.innerHeight;
 
         this.scene = new THREE.Scene();
-        this.scene.background = new THREE.Color(0x0f172a);
-        this.scene.fog = new THREE.FogExp2(0x0f172a, 0.015);
+        this.scene.background = new THREE.Color(0x0b1222);
+        this.scene.fog = new THREE.FogExp2(0x0b1222, 0.0135);
 
-        this.camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 120);
+        this.camera = new THREE.PerspectiveCamera(44, width / height, 0.1, 130);
         this.camera.position.set(0, 14.5, 19.5);
 
         this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -59,68 +84,122 @@ class PollingStation3D {
         this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
         this.renderer.shadowMap.enabled = true;
         this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        this.renderer.outputEncoding = THREE.sRGBEncoding;
+        this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        this.renderer.toneMappingExposure = 1.04;
         this.container.appendChild(this.renderer.domElement);
 
         this.controls = new THREE.OrbitControls(this.camera, this.renderer.domElement);
         this.controls.enableDamping = true;
-        this.controls.dampingFactor = 0.06;
+        this.controls.dampingFactor = 0.065;
         this.controls.maxPolarAngle = Math.PI / 2 - 0.04;
-        this.controls.minDistance = 3.5;
+        this.controls.minDistance = 3.2;
         this.controls.maxDistance = 36;
         this.controls.target.set(0, 1.0, 0.5);
 
-        // 燈光系統
-        this.ambientLight = new THREE.AmbientLight(0xffffff, 0.68);
+        // 電影級多層次燈光系統（半球自然光 + 暖陽主光 + 冷藍輪廓光 + 室內柔光）
+        this.ambientLight = new THREE.AmbientLight(0xf1f5f9, 0.38);
         this.scene.add(this.ambientLight);
 
-        this.mainDirLight = new THREE.DirectionalLight(0xfffbeb, 0.85);
+        this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.52);
+        this.hemiLight.position.set(0, 20, 0);
+        this.scene.add(this.hemiLight);
+
+        this.mainDirLight = new THREE.DirectionalLight(0xfffbeb, 0.92);
         this.mainDirLight.position.set(8, 18, 12);
         this.mainDirLight.castShadow = true;
         this.mainDirLight.shadow.mapSize.width = 2048;
         this.mainDirLight.shadow.mapSize.height = 2048;
         this.mainDirLight.shadow.camera.near = 1;
-        this.mainDirLight.shadow.camera.far = 45;
-        const d = 14;
+        this.mainDirLight.shadow.camera.far = 48;
+        const d = 14.5;
         this.mainDirLight.shadow.camera.left = -d;
         this.mainDirLight.shadow.camera.right = d;
         this.mainDirLight.shadow.camera.top = d;
         this.mainDirLight.shadow.camera.bottom = -d;
-        this.mainDirLight.shadow.bias = -0.0005;
+        this.mainDirLight.shadow.bias = -0.0004;
         this.scene.add(this.mainDirLight);
 
-        this.fillLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
+        this.fillLight = new THREE.DirectionalLight(0x7dd3fc, 0.36);
         this.fillLight.position.set(-12, 10, -10);
         this.scene.add(this.fillLight);
 
-        // 停電緊急輔助照明燈 (預設關閉)
-        this.emergencySpot1 = new THREE.SpotLight(0xfef08a, 0, 22, Math.PI / 3, 0.4, 1);
+        // 室內中央柔和頂光（提升桌面與人物立體感）
+        this.ceilingLight = new THREE.PointLight(0xfff7ed, 0.32, 26, 1.6);
+        this.ceilingLight.position.set(0, 6.2, 0.5);
+        this.scene.add(this.ceilingLight);
+
+        // 停電緊急輔助照明燈與體積光束 (預設關閉)
+        this.emergencySpot1 = new THREE.SpotLight(0xfef08a, 0, 24, Math.PI / 3.2, 0.45, 1);
         this.emergencySpot1.position.set(-6, 5.2, -5.8);
-        this.emergencySpot1.target.position.set(0, 0, -1);
+        this.emergencySpot1.target.position.set(-1, 0, -1);
         this.scene.add(this.emergencySpot1);
         this.scene.add(this.emergencySpot1.target);
 
-        this.emergencySpot2 = new THREE.SpotLight(0xfef08a, 0, 22, Math.PI / 3, 0.4, 1);
+        this.emergencySpot2 = new THREE.SpotLight(0xfef08a, 0, 24, Math.PI / 3.2, 0.45, 1);
         this.emergencySpot2.position.set(6, 5.2, -5.8);
         this.emergencySpot2.target.position.set(2, 0, 0);
         this.scene.add(this.emergencySpot2);
         this.scene.add(this.emergencySpot2.target);
 
-        // 選中目標的高亮光環
-        const ringGeo = new THREE.RingGeometry(1.1, 1.45, 48);
+        // 緊急照明柔光錐體（增添停電演練臨場感）
+        this.emergencyBeams = [];
+        [
+            { from: new THREE.Vector3(-6, 5.05, -6.5), to: new THREE.Vector3(-1, 0.2, -1) },
+            { from: new THREE.Vector3(6, 5.05, -6.5), to: new THREE.Vector3(2, 0.2, 0) }
+        ].forEach(({ from, to }) => {
+            const dist = from.distanceTo(to);
+            const coneGeo = new THREE.ConeGeometry(3.4, dist, 28, 1, true);
+            coneGeo.translate(0, -dist / 2, 0);
+            coneGeo.rotateX(-Math.PI / 2);
+            const coneMat = new THREE.MeshBasicMaterial({
+                color: 0xfef08a,
+                transparent: true,
+                opacity: 0,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending,
+                side: THREE.DoubleSide
+            });
+            const cone = new THREE.Mesh(coneGeo, coneMat);
+            cone.position.copy(from);
+            cone.lookAt(to);
+            this.scene.add(cone);
+            this.emergencyBeams.push(coneMat);
+        });
+
+        // 雙層科技感高亮光環（內環＋外層擴散波紋）
+        this.highlightGroup = new THREE.Group();
+        this.highlightGroup.position.y = 0.04;
+        this.highlightGroup.visible = false;
+
+        const ringGeo = new THREE.RingGeometry(1.02, 1.32, 48);
         ringGeo.rotateX(-Math.PI / 2);
         const ringMat = new THREE.MeshBasicMaterial({
             color: 0x38bdf8,
             side: THREE.DoubleSide,
             transparent: true,
-            opacity: 0.85
+            opacity: 0.9,
+            depthWrite: false
         });
         this.highlightRing = new THREE.Mesh(ringGeo, ringMat);
-        this.highlightRing.position.y = 0.04;
-        this.highlightRing.visible = false;
-        this.scene.add(this.highlightRing);
+        this.highlightGroup.add(this.highlightRing);
+
+        const outerGeo = new THREE.RingGeometry(1.36, 1.52, 48);
+        outerGeo.rotateX(-Math.PI / 2);
+        const outerMat = new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.45,
+            depthWrite: false
+        });
+        this.highlightOuterRing = new THREE.Mesh(outerGeo, outerMat);
+        this.highlightGroup.add(this.highlightOuterRing);
+
+        this.scene.add(this.highlightGroup);
     }
 
-    // 工具：繪製高解析度 Canvas 文字貼圖
+    // 工具：繪製高解析度 Canvas 文字貼圖（支援各向異性過濾與 sRGB，斜角觀看依舊清晰）
     createSignTexture(width, height, drawCallback) {
         const canvas = document.createElement("canvas");
         canvas.width = width;
@@ -128,6 +207,10 @@ class PollingStation3D {
         const ctx = canvas.getContext("2d");
         drawCallback(ctx, width, height);
         const tex = new THREE.CanvasTexture(canvas);
+        tex.encoding = THREE.sRGBEncoding;
+        if (this.renderer) {
+            tex.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+        }
         tex.needsUpdate = true;
         return tex;
     }
@@ -366,15 +449,38 @@ class PollingStation3D {
             group.add(hair);
         }
 
-        // 手臂
-        const armGeo = new THREE.CylinderGeometry(0.07, 0.07, 0.55, 12);
+        // 手臂（以肩膀為軸心，支援舉手、抽票、展示選票與持筆劃記動作）
+        const armGeo = new THREE.CylinderGeometry(0.068, 0.062, 0.52, 12);
+        const handGeo = new THREE.SphereGeometry(0.065, 10, 10);
+        const handMat = new THREE.MeshStandardMaterial({ color: skinColor, roughness: 0.55 });
+
+        const leftArmPivot = new THREE.Group();
+        leftArmPivot.position.set(-0.34, torso.position.y + 0.24, 0.02);
         const armL = new THREE.Mesh(armGeo, torsoMat);
-        armL.position.set(-0.34, torso.position.y, 0.05);
-        armL.rotation.z = 0.18;
+        armL.position.set(0, -0.24, 0);
+        armL.rotation.z = 0.14;
+        const handL = new THREE.Mesh(handGeo, handMat);
+        handL.position.set(-0.04, -0.5, 0);
+        leftArmPivot.add(armL, handL);
+
+        const rightArmPivot = new THREE.Group();
+        rightArmPivot.position.set(0.34, torso.position.y + 0.24, 0.02);
         const armR = new THREE.Mesh(armGeo, torsoMat);
-        armR.position.set(0.34, torso.position.y, 0.05);
-        armR.rotation.z = -0.18;
-        group.add(armL, armR);
+        armR.position.set(0, -0.24, 0);
+        armR.rotation.z = -0.14;
+        const handR = new THREE.Mesh(handGeo, handMat);
+        handR.position.set(0.04, -0.5, 0);
+        rightArmPivot.add(armR, handR);
+
+        group.add(leftArmPivot, rightArmPivot);
+        group.userData.rig = {
+            torso,
+            head,
+            leftArmPivot,
+            rightArmPivot,
+            handL,
+            handR
+        };
 
         // 腿部或輪椅
         const legMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.7 });
@@ -1072,12 +1178,102 @@ class PollingStation3D {
         this.pollingGroup.add(this.simVoter);
     }
 
-    // 建構【模式二：開票所之佈置】3D 物件
+    // 產生高擬真選舉票貼圖（含候選人號次、姓名與中選會紅色「ト」字形圈選印記）
+    createBallotTexture(candidateIdx) {
+        return this.createSignTexture(256, 360, (ctx, w, h) => {
+            // 選舉票淡黃紙張底色（無效票帶微紅警示意象）
+            ctx.fillStyle = candidateIdx === 3 ? "#fef2f2" : "#fefce8";
+            ctx.fillRect(0, 0, w, h);
+
+            ctx.strokeStyle = "#1e293b";
+            ctx.lineWidth = 6;
+            ctx.strokeRect(10, 10, w - 20, h - 20);
+
+            // 頂部標題
+            ctx.fillStyle = "#1e3a8a";
+            ctx.fillRect(14, 14, w - 28, 46);
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "bold 24px 'Microsoft JhengHei', sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText("選  舉  票", w / 2, 46);
+
+            // 三欄候選人格子
+            const cols = [
+                { num: "1", name: "快樂鯉魚" },
+                { num: "2", name: "秋老虎" },
+                { num: "3", name: "公民神" }
+            ];
+            const colW = (w - 28) / 3;
+            cols.forEach((c, i) => {
+                const x = 14 + i * colW;
+                ctx.strokeStyle = "#334155";
+                ctx.lineWidth = 3;
+                ctx.strokeRect(x, 60, colW, h - 74);
+
+                // 圈選欄格線
+                ctx.beginPath();
+                ctx.moveTo(x, 155);
+                ctx.lineTo(x + colW, 155);
+                ctx.moveTo(x, 210);
+                ctx.lineTo(x + colW, 210);
+                ctx.stroke();
+
+                // 號次
+                ctx.fillStyle = "#0f172a";
+                ctx.font = "bold 34px 'Microsoft JhengHei', sans-serif";
+                ctx.fillText(c.num, x + colW / 2, 195);
+
+                // 直書姓名
+                ctx.font = "bold 22px 'Microsoft JhengHei', sans-serif";
+                c.name.split("").forEach((ch, ci) => {
+                    ctx.fillText(ch, x + colW / 2, 240 + ci * 27);
+                });
+            });
+
+            // 繪製中選會標準紅色「ト」形圈選印記（紅色外圓＋紅色ト字）
+            const drawChop = (cx, cy) => {
+                ctx.save();
+                ctx.strokeStyle = "#dc2626";
+                ctx.lineWidth = 6;
+                ctx.beginPath();
+                ctx.arc(cx, cy, 24, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(cx - 4, cy - 15);
+                ctx.lineTo(cx - 4, cy + 15);
+                ctx.moveTo(cx - 4, cy);
+                ctx.lineTo(cx + 12, cy + 7);
+                ctx.stroke();
+                ctx.restore();
+            };
+
+            if (candidateIdx >= 0 && candidateIdx <= 2) {
+                const cx = 14 + candidateIdx * colW + colW / 2;
+                drawChop(cx, 108);
+            } else {
+                // 無效票：同時圈選兩欄且跨線，清楚呈現爭議無效特徵
+                drawChop(14 + colW, 108);
+                drawChop(14 + colW * 2, 108);
+            }
+        });
+    }
+
+    // 建構【模式二：開票所之佈置】3D 物件（含可連動檢票、唱票、持紅筆劃正字、整票角色）
     buildCountingScene() {
         this.countingGroup = new THREE.Group();
         this.scene.add(this.countingGroup);
 
         const stations = HANDBOOK_DATA.countingStations;
+
+        // 預先產生 4 款擬真選舉票材質
+        this.ballotMaterials = [0, 1, 2, 3].map(idx => {
+            const tex = this.createBallotTexture(idx);
+            return new THREE.MeshStandardMaterial({
+                map: tex,
+                roughness: 0.55,
+                side: THREE.DoubleSide
+            });
+        });
 
         // 1. 檢票處 (中央投票匭 + 檢票管理員)
         const inspectGroup = new THREE.Group();
@@ -1085,47 +1281,87 @@ class PollingStation3D {
         centerBox.position.set(4.5, 0, -0.5);
         const inspectClerk = this.createPersonMesh({ shirtColor: 0x84cc16, hasGlasses: true });
         inspectClerk.position.set(3.2, 0, -0.8);
+        inspectClerk.rotation.y = 0.25;
         inspectGroup.add(centerBox, inspectClerk);
         this.registerInteractiveStation(stations[0], this.countingGroup, inspectGroup);
 
-        // 2. 唱票處 (唱票管理員 + 檢票唱票監察員 + 選票展示)
+        // 2. 唱票處 (唱票管理員 + 檢票唱票監察員 + 實體高舉選票)
         const callingGroup = new THREE.Group();
         const callerClerk = this.createPersonMesh({ shirtColor: 0xec4899 });
         callerClerk.position.set(1.5, 0, -0.8);
-        // 手持選票
+
+        // 擬真可移動選票（由檢票處抽出 ➔ 唱票處高舉展示 ➔ 傳遞至整票桌）
         this.heldBallot = new THREE.Mesh(
-            new THREE.BoxGeometry(0.38, 0.28, 0.02),
-            new THREE.MeshBasicMaterial({ color: 0xffffff })
+            new THREE.BoxGeometry(0.46, 0.62, 0.018),
+            this.ballotMaterials[0]
         );
-        this.heldBallot.position.set(1.1, 1.5, -0.45);
+        this.heldBallot.position.set(1.5, 1.72, -0.32);
+        this.heldBallot.castShadow = true;
+
         const callSup = this.createPersonMesh({ shirtColor: 0x0ea5e9 });
         callSup.position.set(-0.4, 0, -0.5);
         callingGroup.add(callerClerk, this.heldBallot, callSup);
         this.registerInteractiveStation(stations[1], this.countingGroup, callingGroup);
 
-        // 3. 記票處 (後方牆面「正」字選舉記票紙板架 + 記票管理員 + 記票監察員)
+        // 3. 記票處 (後方牆面「正」字選舉記票紙板架 + 持紅筆記票管理員 + 記票監察員)
         const tallyGroup = new THREE.Group();
         this.tallyCanvas = document.createElement("canvas");
-        this.tallyCanvas.width = 1024;
-        this.tallyCanvas.height = 512;
+        this.tallyCanvas.width = 1280;
+        this.tallyCanvas.height = 640;
         this.tallyTexture = new THREE.CanvasTexture(this.tallyCanvas);
+        this.tallyTexture.encoding = THREE.sRGBEncoding;
+        if (this.renderer) {
+            this.tallyTexture.anisotropy = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+        }
         this.updateTallyBoardCanvas();
 
+        this.tallyBoardWidth = 7.2;
+        this.tallyBoardHeight = 3.5;
+        this.tallyBoardPos = new THREE.Vector3(0, 2.75, -6.65);
+
         const tallyBoard = new THREE.Mesh(
-            new THREE.BoxGeometry(6.8, 3.2, 0.16),
+            new THREE.BoxGeometry(this.tallyBoardWidth, this.tallyBoardHeight, 0.16),
             new THREE.MeshBasicMaterial({ map: this.tallyTexture })
         );
-        tallyBoard.position.set(0, 2.7, -6.65);
+        tallyBoard.position.copy(this.tallyBoardPos);
         tallyGroup.add(tallyBoard);
 
         const tallyClerk = this.createPersonMesh({ shirtColor: 0xf97316 });
-        tallyClerk.position.set(2.6, 0, -5.6);
+        tallyClerk.position.set(2.8, 0, -5.55);
+        tallyClerk.rotation.y = Math.PI; // 面向記票紙
+
+        // 為記票員右手裝上醒目的「紅色粗頭記票麥克筆」
+        const penGroup = new THREE.Group();
+        const penBody = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.028, 0.028, 0.34, 10),
+            new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.35 })
+        );
+        penBody.rotation.x = Math.PI / 2;
+        const penTip = new THREE.Mesh(
+            new THREE.ConeGeometry(0.028, 0.08, 10),
+            new THREE.MeshBasicMaterial({ color: 0xff1e42 })
+        );
+        penTip.rotation.x = Math.PI / 2;
+        penTip.position.z = 0.21;
+        penGroup.add(penBody, penTip);
+        penGroup.position.set(0.04, -0.5, 0.12);
+        tallyClerk.userData.rig.rightArmPivot.add(penGroup);
+
+        // 牆面落筆紅光標記（劃記「正」字時沿筆尖同步移動，視覺聚焦驚豔！）
+        this.tallyPenTipGlow = new THREE.Mesh(
+            new THREE.SphereGeometry(0.095, 16, 16),
+            new THREE.MeshBasicMaterial({ color: 0xff2a55, transparent: true, opacity: 0.92 })
+        );
+        this.tallyPenTipGlow.visible = false;
+        this.countingGroup.add(this.tallyPenTipGlow);
+
         const tallySup = this.createPersonMesh({ shirtColor: 0x8b5cf6, hasGlasses: true });
-        tallySup.position.set(-2.8, 0, -5.6);
+        tallySup.position.set(-3.3, 0, -5.5);
+        tallySup.rotation.y = Math.PI * 0.85;
         tallyGroup.add(tallyClerk, tallySup);
         this.registerInteractiveStation(stations[2], this.countingGroup, tallyGroup);
 
-        // 4. 整票計票處 (左側長桌 + 整票計票員 ×2 + 整票計票監察員 + 每100張一疊選票)
+        // 4. 整票計票處 (左側長桌 + 整票計票員 ×2 + 整票計票監察員 + 分類選票疊)
         const sortingGroup = new THREE.Group();
         const sortDesk1 = this.createDeskMesh(1.8, 1.0, 0.78, 0xe2e8f0);
         sortDesk1.position.set(-4.6, 0, -1.2);
@@ -1135,16 +1371,25 @@ class PollingStation3D {
         sortDesk2.rotation.y = 0.35;
         sortingGroup.add(sortDesk1, sortDesk2);
 
-        // 桌面分類選票疊 (每 100 張 1 疊)
-        for (let i = 0; i < 6; i++) {
+        // 4 組對應候選人分類選票疊 (每 100 張 1 疊)
+        this.sortStacks = [];
+        const stackColors = [0x38bdf8, 0xfbbf24, 0x34d399, 0xfb7185];
+        const stackCoords = [
+            { x: -4.8, z: -1.55 },
+            { x: -4.25, z: -1.25 },
+            { x: -4.3, z: 0.15 },
+            { x: -3.75, z: 0.45 }
+        ];
+        stackCoords.forEach((sc, i) => {
             const stack = new THREE.Mesh(
-                new THREE.BoxGeometry(0.32, 0.12, 0.45),
-                new THREE.MeshStandardMaterial({ color: i % 2 === 0 ? 0xfef08a : 0xfbcfe8 })
+                new THREE.BoxGeometry(0.36, 0.14, 0.48),
+                new THREE.MeshStandardMaterial({ color: stackColors[i], roughness: 0.65 })
             );
-            stack.position.set(-4.7 + (i % 2) * 0.45, 0.86, -1.6 + Math.floor(i / 2) * 0.9);
+            stack.position.set(sc.x, 0.86, sc.z);
             stack.rotation.y = 0.35;
             sortingGroup.add(stack);
-        }
+            this.sortStacks.push(stack);
+        });
 
         const sortClerk1 = this.createPersonMesh({ shirtColor: 0xfacc15, isSeated: true });
         sortClerk1.position.set(-5.6, 0, -1.4);
@@ -1157,6 +1402,19 @@ class PollingStation3D {
         sortSup.rotation.y = 2.2;
         sortingGroup.add(sortClerk1, sortClerk2, sortSup);
         this.registerInteractiveStation(stations[3], this.countingGroup, sortingGroup);
+
+        // 保存開票演出核心演員參考
+        this.countingActors = {
+            centerBox,
+            inspectClerk,
+            callerClerk,
+            callSup,
+            tallyClerk,
+            tallySup,
+            sortClerk1,
+            sortClerk2,
+            penGroup
+        };
 
         // 5. 開票所主任管理員 & 主任監察員
         const countingChiefsGroup = new THREE.Group();
@@ -1210,8 +1468,102 @@ class PollingStation3D {
         this.registerInteractiveStation(stations[5], this.countingGroup, audienceGroup);
     }
 
-    // 繪製「正」字選舉記票紙 Canvas
-    updateTallyBoardCanvas(highlightCandidate = -1) {
+    // 取得單一「正」字 5 劃標準筆順幾何線段（相對於中心 cx, cy 與半徑 r）
+    getZhengStrokes(cx, cy, r) {
+        return [
+            // 第 1 劃：上橫（左 ➔ 右）
+            { x1: cx - r * 0.92, y1: cy - r * 0.88, x2: cx + r * 0.92, y2: cy - r * 0.88 },
+            // 第 2 劃：中豎（上 ➔ 下）
+            { x1: cx, y1: cy - r * 0.88, x2: cx, y2: cy + r * 0.88 },
+            // 第 3 劃：右短橫（中 ➔ 右）
+            { x1: cx, y1: cy - r * 0.04, x2: cx + r * 0.84, y2: cy - r * 0.04 },
+            // 第 4 劃：左短豎（中左 ➔ 下左）
+            { x1: cx - r * 0.58, y1: cy - r * 0.22, x2: cx - r * 0.58, y2: cy + r * 0.88 },
+            // 第 5 劃：底長橫（左下 ➔ 右下，湊成完整正字）
+            { x1: cx - r * 1.05, y1: cy + r * 0.88, x2: cx + r * 1.05, y2: cy + r * 0.88 }
+        ];
+    }
+
+    // 繪製單一「正」字（支援繪製前 strokesCount 筆，以及最後一筆的動態進度 activeProgress: 0..1）
+    drawZhengGlyph(ctx, cx, cy, r, strokesCount, activeProgress = 1, showTip = false) {
+        const strokes = this.getZhengStrokes(cx, cy, r);
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+
+        for (let i = 0; i < strokesCount; i++) {
+            const s = strokes[i];
+            const isActive = i === strokesCount - 1 && activeProgress < 1;
+            const p = isActive ? activeProgress : 1;
+            const ex = s.x1 + (s.x2 - s.x1) * p;
+            const ey = s.y1 + (s.y2 - s.y1) * p;
+
+            ctx.strokeStyle = isActive ? "#ff1e42" : "#dc2626";
+            ctx.lineWidth = isActive ? 8.5 : 7;
+            ctx.beginPath();
+            ctx.moveTo(s.x1, s.y1);
+            ctx.lineTo(ex, ey);
+            ctx.stroke();
+
+            if (showTip && i === strokesCount - 1) {
+                ctx.fillStyle = "rgba(255, 30, 66, 0.32)";
+                ctx.beginPath();
+                ctx.arc(ex, ey, 14, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = "#ff1e42";
+                ctx.beginPath();
+                ctx.arc(ex, ey, 6, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+        ctx.restore();
+    }
+
+    // 計算指定候選人與票數在 Canvas 與 3D 記票紙牆面上的精準起終點座標
+    getStrokeBoardGeometry(candidateIdx, ticketNumber) {
+        const w = this.tallyCanvas.width;
+        const h = this.tallyCanvas.height;
+        const colW = (w - 48) / 4;
+        const colX = 24 + candidateIdx * colW;
+
+        const charIndex = Math.floor((ticketNumber - 1) / 5);
+        const strokeIndex = (ticketNumber - 1) % 5; // 0..4
+
+        const colsPerCell = 3;
+        const gridCol = charIndex % colsPerCell;
+        const gridRow = Math.floor(charIndex / colsPerCell);
+
+        const cellPadX = 46;
+        const spacingX = (colW - cellPadX * 2) / (colsPerCell - 1);
+        const cx = colX + cellPadX + gridCol * spacingX;
+        const cy = 228 + gridRow * 88;
+        const r = 28;
+
+        const stroke = this.getZhengStrokes(cx, cy, r)[strokeIndex];
+
+        // 轉換 Canvas 座標 (0..w, 0..h) ➔ 3D 世界座標（貼近記票紙正面 z = -6.54）
+        const toWorld = (px, py) => {
+            const u = px / w - 0.5;
+            const v = 0.5 - py / h;
+            return new THREE.Vector3(
+                this.tallyBoardPos.x + u * this.tallyBoardWidth,
+                this.tallyBoardPos.y + v * this.tallyBoardHeight,
+                this.tallyBoardPos.z + 0.11
+            );
+        };
+
+        return {
+            cx,
+            cy,
+            r,
+            strokeIndex,
+            startWorld: toWorld(stroke.x1, stroke.y1),
+            endWorld: toWorld(stroke.x2, stroke.y2)
+        };
+    }
+
+    // 繪製高解析度「正」字選舉記票紙 Canvas（支援即時一筆一劃描繪與高亮該欄）
+    updateTallyBoardCanvas(highlightCandidate = -1, animatingStroke = null) {
         if (!this.tallyCanvas) return;
         const ctx = this.tallyCanvas.getContext("2d");
         const w = this.tallyCanvas.width;
@@ -1220,16 +1572,16 @@ class PollingStation3D {
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, w, h);
         ctx.strokeStyle = "#1e293b";
-        ctx.lineWidth = 8;
-        ctx.strokeRect(12, 12, w - 24, h - 24);
+        ctx.lineWidth = 10;
+        ctx.strokeRect(14, 14, w - 28, h - 28);
 
         // 標題列
         ctx.fillStyle = "#1e3a8a";
-        ctx.fillRect(20, 20, w - 40, 68);
+        ctx.fillRect(24, 24, w - 48, 76);
         ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 36px 'Microsoft JhengHei', sans-serif";
+        ctx.font = "bold 40px 'Noto Sans TC', 'Microsoft JhengHei', sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText("選 舉 記 票 紙 （每票劃 1 筆 · 每一「正」字 5 票）", w / 2, 66);
+        ctx.fillText("選 舉 記 票 紙 （高聲複唱 · 每票劃 1 筆 · 每「正」字 5 票）", w / 2, 76);
 
         const candidates = [
             { num: "1號", name: "快樂鯉魚", count: this.tallyCounts[0] },
@@ -1238,47 +1590,66 @@ class PollingStation3D {
             { num: "無效票", name: "認定欄", count: this.tallyCounts[3] }
         ];
 
-        const colW = (w - 40) / candidates.length;
+        const colW = (w - 48) / candidates.length;
         candidates.forEach((cand, idx) => {
-            const x = 20 + idx * colW;
+            const x = 24 + idx * colW;
             if (idx === highlightCandidate) {
                 ctx.fillStyle = "#fef9c3";
-                ctx.fillRect(x, 88, colW, h - 108);
+                ctx.fillRect(x, 100, colW, h - 124);
             }
             ctx.strokeStyle = "#334155";
             ctx.lineWidth = 4;
-            ctx.strokeRect(x, 88, colW, h - 108);
+            ctx.strokeRect(x, 100, colW, h - 124);
 
             // 號次與姓名
             ctx.fillStyle = idx === 3 ? "#dc2626" : "#0f172a";
-            ctx.font = "bold 28px 'Microsoft JhengHei', sans-serif";
-            ctx.fillText(`${cand.num} ${cand.name}`, x + colW / 2, 130);
+            ctx.font = "bold 34px 'Noto Sans TC', 'Microsoft JhengHei', sans-serif";
+            ctx.fillText(`${cand.num} ${cand.name}`, x + colW / 2, 148);
 
             ctx.beginPath();
-            ctx.moveTo(x, 150);
-            ctx.lineTo(x + colW, 150);
+            ctx.moveTo(x, 170);
+            ctx.lineTo(x + colW, 170);
             ctx.stroke();
 
-            // 繪製「正」字筆劃
-            const fullZheng = Math.floor(cand.count / 5);
-            const rem = cand.count % 5;
-            const remChars = ["", "一", "ㄒ", "上", "止"];
+            // 以 3 欄網格工整繪製向量「正」字（最多可清晰呈現 60 票以上）
+            const totalToDraw = cand.count;
+            const fullZheng = Math.floor(totalToDraw / 5);
+            const rem = totalToDraw % 5;
+            const totalGlyphs = fullZheng + (rem > 0 ? 1 : 0);
 
-            ctx.fillStyle = "#dc2626";
-            ctx.font = "bold 44px 'Microsoft JhengHei', sans-serif";
-            let rowY = 205;
-            for (let z = 0; z < fullZheng; z++) {
-                ctx.fillText("正", x + colW / 2, rowY);
-                rowY += 54;
-            }
-            if (rem > 0) {
-                ctx.fillText(remChars[rem], x + colW / 2, rowY);
+            const colsPerCell = 3;
+            const cellPadX = 46;
+            const spacingX = (colW - cellPadX * 2) / (colsPerCell - 1);
+
+            for (let g = 0; g < totalGlyphs; g++) {
+                const gridCol = g % colsPerCell;
+                const gridRow = Math.floor(g / colsPerCell);
+                const cx = x + cellPadX + gridCol * spacingX;
+                const cy = 228 + gridRow * 88;
+                const strokesInThisGlyph = g < fullZheng ? 5 : rem;
+
+                const isLastGlyphOfAnimated =
+                    animatingStroke &&
+                    animatingStroke.candidateIdx === idx &&
+                    g === totalGlyphs - 1;
+
+                this.drawZhengGlyph(
+                    ctx,
+                    cx,
+                    cy,
+                    28,
+                    strokesInThisGlyph,
+                    isLastGlyphOfAnimated ? animatingStroke.progress : 1,
+                    isLastGlyphOfAnimated
+                );
             }
 
             // 底部總票數記載
-            ctx.fillStyle = "#1e293b";
-            ctx.font = "bold 26px 'Microsoft JhengHei', sans-serif";
-            ctx.fillText(`計 ${cand.count} 票`, x + colW / 2, h - 38);
+            ctx.fillStyle = "#f1f5f9";
+            ctx.fillRect(x + 2, h - 82, colW - 4, 56);
+            ctx.fillStyle = idx === 3 ? "#b91c1c" : "#0f172a";
+            ctx.font = "bold 32px 'Noto Sans TC', 'Microsoft JhengHei', sans-serif";
+            ctx.fillText(`累計 ${cand.count} 票`, x + colW / 2, h - 42);
         });
 
         if (this.tallyTexture) {
@@ -1290,6 +1661,7 @@ class PollingStation3D {
     setMode(mode, animateCamera = true) {
         this.mode = mode;
         this.simulatingFlow = false;
+        this.stopCountingSequence();
         if (this.simVoter) this.simVoter.visible = false;
 
         this.pollingGroup.visible = mode === "polling";
@@ -1347,29 +1719,57 @@ class PollingStation3D {
             el.classList.toggle("active", id === stationId);
         });
 
-        // 移動地面高亮光環
+        // 移動雙層地面高亮光環
         const pos = entry.data.position;
-        this.highlightRing.position.set(pos.x, 0.04, pos.z);
+        this.highlightGroup.position.set(pos.x, 0.04, pos.z);
         this.highlightRing.material.color.set(entry.data.badgeColor);
-        this.highlightRing.visible = true;
+        this.highlightOuterRing.material.color.set(entry.data.badgeColor);
+        this.highlightGroup.visible = true;
 
+        // 若點擊站點導覽，先退出第一人稱限制或直接以第一人稱高度走近該站點
         if (flyCamera && window.gsap) {
-            const cam = entry.data.cameraPos;
-            const look = entry.data.lookAt;
-            gsap.to(this.camera.position, {
-                x: cam.x,
-                y: cam.y,
-                z: cam.z,
-                duration: 1.15,
-                ease: "power3.out"
-            });
-            gsap.to(this.controls.target, {
-                x: look.x,
-                y: look.y,
-                z: look.z,
-                duration: 1.15,
-                ease: "power3.out"
-            });
+            if (this.firstPersonMode) {
+                const look = entry.data.lookAt;
+                const pos = entry.data.position;
+                // 在第一人稱模式下點擊站點，平滑步行至該站點前方 2.2m 處並平視目標
+                const dx = pos.x - look.x;
+                const dz = pos.z - look.z;
+                const offsetX = Math.abs(dx) < 0.1 && Math.abs(dz) < 0.1 ? 0 : dx;
+                const offsetZ = Math.abs(dx) < 0.1 && Math.abs(dz) < 0.1 ? 2.4 : dz;
+                const standX = Math.max(-9.0, Math.min(9.0, pos.x + (offsetX === 0 ? 0 : Math.sign(offsetX) * 1.8)));
+                const standZ = Math.max(-6.0, Math.min(8.6, pos.z + (pos.z < -3 ? 2.4 : 2.1)));
+                const viewDir = new THREE.Vector3(look.x - standX, 1.5 - 1.65, look.z - standZ).normalize().multiplyScalar(0.15);
+
+                gsap.killTweensOf(this.camera.position);
+                gsap.killTweensOf(this.controls.target);
+                gsap.to(this.camera.position, { x: standX, y: 1.65, z: standZ, duration: 0.95, ease: "power3.out" });
+                gsap.to(this.controls.target, {
+                    x: standX + viewDir.x,
+                    y: 1.65 + viewDir.y,
+                    z: standZ + viewDir.z,
+                    duration: 0.95,
+                    ease: "power3.out"
+                });
+            } else {
+                const cam = entry.data.cameraPos;
+                const look = entry.data.lookAt;
+                gsap.killTweensOf(this.camera.position);
+                gsap.killTweensOf(this.controls.target);
+                gsap.to(this.camera.position, {
+                    x: cam.x,
+                    y: cam.y,
+                    z: cam.z,
+                    duration: 1.05,
+                    ease: "power3.out"
+                });
+                gsap.to(this.controls.target, {
+                    x: look.x,
+                    y: look.y,
+                    z: look.z,
+                    duration: 1.05,
+                    ease: "power3.out"
+                });
+            }
         }
 
         if (this.onSelectStation) {
@@ -1377,17 +1777,111 @@ class PollingStation3D {
         }
     }
 
-    // 相機視角預設控制 (全景 / 俯視平面圖 / 選舉人視角)
+    // 相機視角預設控制 (全景 / 俯視平面圖 / 第一視角實境導覽)
     resetCameraOverview() {
+        this.exitFirstPersonView(false);
         if (!window.gsap) return;
-        gsap.to(this.camera.position, { x: 0, y: 14.5, z: 19.5, duration: 1.1, ease: "power2.out" });
-        gsap.to(this.controls.target, { x: 0, y: 1.0, z: 0.5, duration: 1.1, ease: "power2.out" });
+        gsap.killTweensOf(this.camera.position);
+        gsap.killTweensOf(this.controls.target);
+        gsap.to(this.camera.position, { x: 0, y: 14.5, z: 19.5, duration: 1.05, ease: "power2.out" });
+        gsap.to(this.controls.target, { x: 0, y: 1.0, z: 0.5, duration: 1.05, ease: "power2.out" });
     }
 
     setTopDownView() {
+        this.exitFirstPersonView(false);
         if (!window.gsap) return;
-        gsap.to(this.camera.position, { x: 0, y: 24.5, z: 0.8, duration: 1.1, ease: "power2.out" });
-        gsap.to(this.controls.target, { x: 0, y: 0, z: 0, duration: 1.1, ease: "power2.out" });
+        gsap.killTweensOf(this.camera.position);
+        gsap.killTweensOf(this.controls.target);
+        gsap.to(this.camera.position, { x: 0, y: 24.5, z: 0.8, duration: 1.05, ease: "power2.out" });
+        gsap.to(this.controls.target, { x: 0, y: 0, z: 0, duration: 1.05, ease: "power2.out" });
+    }
+
+    // 進入 / 退出 第一人稱視角實境導覽（成人視線高度 1.65m，支援 WASD 步行與滑鼠環視）
+    toggleFirstPersonView(forceState = null) {
+        const next = forceState !== null ? forceState : !this.firstPersonMode;
+        if (next === this.firstPersonMode) return this.firstPersonMode;
+
+        if (next) {
+            this.firstPersonMode = true;
+            this.controls.minDistance = 0.05;
+            this.controls.maxDistance = 0.25;
+            this.controls.maxPolarAngle = Math.PI * 0.72;
+            this.controls.minPolarAngle = Math.PI * 0.28;
+            this.controls.enablePan = false;
+            this.controls.rotateSpeed = 0.65;
+
+            // 依目前模式設定最具臨場感的初始第一人稱站位
+            const startPos = this.mode === "polling"
+                ? { x: -6.4, y: 1.65, z: 7.4 }   // 投票所入口處進入視角
+                : { x: 0.0, y: 1.65, z: 4.4 };   // 開票所參觀席第一排視角
+            const lookTarget = this.mode === "polling"
+                ? { x: -5.8, y: 1.55, z: 3.0 }
+                : { x: 0.2, y: 1.85, z: -2.5 };
+
+            // 計算與攝影機極近的 OrbitControls 目標點，讓左鍵拖曳自然變成 360° 原地轉頭環視
+            const dir = new THREE.Vector3(
+                lookTarget.x - startPos.x,
+                lookTarget.y - startPos.y,
+                lookTarget.z - startPos.z
+            ).normalize().multiplyScalar(0.15);
+
+            if (window.gsap) {
+                gsap.killTweensOf(this.camera.position);
+                gsap.killTweensOf(this.controls.target);
+                gsap.to(this.camera.position, {
+                    x: startPos.x,
+                    y: startPos.y,
+                    z: startPos.z,
+                    duration: 0.95,
+                    ease: "power3.out"
+                });
+                gsap.to(this.controls.target, {
+                    x: startPos.x + dir.x,
+                    y: startPos.y + dir.y,
+                    z: startPos.z + dir.z,
+                    duration: 0.95,
+                    ease: "power3.out"
+                });
+            } else {
+                this.camera.position.set(startPos.x, startPos.y, startPos.z);
+                this.controls.target.set(startPos.x + dir.x, startPos.y + dir.y, startPos.z + dir.z);
+            }
+        } else {
+            this.exitFirstPersonView(true);
+        }
+
+        if (window.onFirstPersonModeChange) {
+            window.onFirstPersonModeChange(this.firstPersonMode);
+        }
+        return this.firstPersonMode;
+    }
+
+    exitFirstPersonView(restoreCamera = false) {
+        if (!this.firstPersonMode) return;
+        this.firstPersonMode = false;
+        this.fpvKeys = { w: false, a: false, s: false, d: false };
+        this.controls.minDistance = 3.2;
+        this.controls.maxDistance = 36;
+        this.controls.maxPolarAngle = Math.PI / 2 - 0.04;
+        this.controls.minPolarAngle = 0;
+        this.controls.enablePan = true;
+        this.controls.rotateSpeed = 1.0;
+
+        if (restoreCamera && window.gsap) {
+            gsap.killTweensOf(this.camera.position);
+            gsap.killTweensOf(this.controls.target);
+            gsap.to(this.camera.position, { x: 0, y: 14.5, z: 19.5, duration: 0.95, ease: "power2.out" });
+            gsap.to(this.controls.target, { x: 0, y: 1.0, z: 0.5, duration: 0.95, ease: "power2.out" });
+        }
+        if (window.onFirstPersonModeChange) {
+            window.onFirstPersonModeChange(false);
+        }
+    }
+
+    setFpvKey(key, pressed) {
+        if (key in this.fpvKeys) {
+            this.fpvKeys[key] = pressed;
+        }
     }
 
     // 切換動線與距離標示顯示
@@ -1397,6 +1891,20 @@ class PollingStation3D {
             this.pollingFlowGroup.visible = this.showFlowHelpers;
         }
         return this.showFlowHelpers;
+    }
+
+    // 切換 3D 懸浮標籤顯示（方便教學截圖或純淨觀賞模型）
+    toggleLabelsVisibility() {
+        this.labelsVisible = !this.labelsVisible;
+        this.labelsContainer.classList.toggle("labels-hidden", !this.labelsVisible);
+        return this.labelsVisible;
+    }
+
+    // 重置開票記票紙票數
+    resetTallyCounts() {
+        this.tallyCounts = [0, 0, 0, 0];
+        this.updateTallyBoardCanvas(-1);
+        return this.tallyCounts;
     }
 
     // 掀開 / 放下圈票處遮簾展示內部圈選設備 (支援指定狀態或自動切換)
@@ -1429,51 +1937,257 @@ class PollingStation3D {
         return this.curtainsOpen;
     }
 
-    // 切換停電緊急輔助照明模擬 (電燈失明開啟輔助照明設備)
+    // 切換停電緊急輔助照明模擬 (平滑光影轉場 + 體積光束)
     toggleEmergencyLighting() {
         this.emergencyLightMode = !this.emergencyLightMode;
-        if (this.emergencyLightMode) {
-            this.ambientLight.intensity = 0.16;
-            this.mainDirLight.intensity = 0.12;
-            this.emergencySpot1.intensity = 2.2;
-            this.emergencySpot2.intensity = 2.2;
-            this.emergencyLampMeshes.forEach(mat => mat.color.setHex(0xfef08a));
+        const on = this.emergencyLightMode;
+        const dur = 0.75;
+
+        if (window.gsap) {
+            gsap.to(this.ambientLight, { intensity: on ? 0.08 : 0.38, duration: dur, ease: "power2.inOut" });
+            gsap.to(this.hemiLight, { intensity: on ? 0.12 : 0.52, duration: dur, ease: "power2.inOut" });
+            gsap.to(this.mainDirLight, { intensity: on ? 0.08 : 0.92, duration: dur, ease: "power2.inOut" });
+            gsap.to(this.fillLight, { intensity: on ? 0.08 : 0.36, duration: dur, ease: "power2.inOut" });
+            gsap.to(this.ceilingLight, { intensity: on ? 0.0 : 0.32, duration: dur, ease: "power2.inOut" });
+            gsap.to(this.emergencySpot1, { intensity: on ? 2.6 : 0, duration: dur, ease: "power2.out" });
+            gsap.to(this.emergencySpot2, { intensity: on ? 2.6 : 0, duration: dur, ease: "power2.out" });
+            this.emergencyBeams.forEach(mat => {
+                gsap.to(mat, { opacity: on ? 0.13 : 0, duration: dur, ease: "power2.out" });
+            });
         } else {
-            this.ambientLight.intensity = 0.68;
-            this.mainDirLight.intensity = 0.85;
-            this.emergencySpot1.intensity = 0;
-            this.emergencySpot2.intensity = 0;
-            this.emergencyLampMeshes.forEach(mat => mat.color.setHex(0x475569));
+            this.ambientLight.intensity = on ? 0.08 : 0.38;
+            this.hemiLight.intensity = on ? 0.12 : 0.52;
+            this.mainDirLight.intensity = on ? 0.08 : 0.92;
+            this.fillLight.intensity = on ? 0.08 : 0.36;
+            this.ceilingLight.intensity = on ? 0.0 : 0.32;
+            this.emergencySpot1.intensity = on ? 2.6 : 0;
+            this.emergencySpot2.intensity = on ? 2.6 : 0;
+            this.emergencyBeams.forEach(mat => { mat.opacity = on ? 0.13 : 0; });
         }
+
+        this.emergencyLampMeshes.forEach(mat => mat.color.setHex(on ? 0xfef08a : 0x475569));
         return this.emergencyLightMode;
+    }
+
+    // 聚焦「開票全景黃金視角」（可同時完整觀看檢票 ➔ 唱票 ➔ 記票牆劃正字 ➔ 整票桌）
+    focusCountingStage() {
+        if (!window.gsap) return;
+        gsap.killTweensOf(this.camera.position);
+        gsap.killTweensOf(this.controls.target);
+        gsap.to(this.camera.position, { x: 0.4, y: 5.4, z: 6.2, duration: 1.0, ease: "power3.out" });
+        gsap.to(this.controls.target, { x: 0.2, y: 1.85, z: -2.4, duration: 1.0, ease: "power3.out" });
+    }
+
+    // 停止目前進行中的開票四步驟動畫並恢復演員待機姿勢
+    stopCountingSequence() {
+        if (this.countingTimeline) {
+            this.countingTimeline.kill();
+            this.countingTimeline = null;
+        }
+        this.isCountingStepRunning = false;
+        if (this.tallyPenTipGlow) this.tallyPenTipGlow.visible = false;
+        const a = this.countingActors;
+        if (a && a.inspectClerk && a.callerClerk && a.tallyClerk) {
+            [a.inspectClerk, a.callerClerk, a.tallyClerk, a.sortClerk1, a.sortClerk2].forEach(actor => {
+                if (!actor || !actor.userData.rig) return;
+                const rig = actor.userData.rig;
+                rig.leftArmPivot.rotation.set(0, 0, 0);
+                rig.rightArmPivot.rotation.set(0, 0, 0);
+            });
+        }
     }
 
     // 啟動 / 停止 3D 動態流程模擬 (投票人動線 / 開票唱票計票)
     toggleSimulation() {
         this.simulatingFlow = !this.simulatingFlow;
         this.voterSimProgress = 0;
-        this.callingTimer = 3.9; // 啟動開票模擬時立即進行第一次唱票與語音播報
+        this.lastVoterStage = -1;
+        this.callingTimer = 0;
+        if (!this.simulatingFlow) {
+            this.stopCountingSequence();
+        }
         if (this.mode === "polling" && this.simVoter) {
             this.simVoter.visible = this.simulatingFlow;
+        } else if (this.mode === "counting" && this.simulatingFlow) {
+            this.focusCountingStage();
+            this.triggerSingleCountingStep();
         }
         return this.simulatingFlow;
     }
 
-    // 執行單次開票唱票與正字記票更新 (供自動模擬與手動語音示範共用)
-    triggerSingleCountingStep() {
-        const pick = Math.random() < 0.9 ? Math.floor(Math.random() * 3) : 3;
-        this.tallyCounts[pick]++;
-        this.updateTallyBoardCanvas(pick);
-        if (this.heldBallot && window.gsap) {
-            gsap.fromTo(
-                this.heldBallot.position,
-                { y: 1.3 },
-                { y: 1.78, duration: 0.35, yoyo: true, repeat: 1, ease: "power2.out" }
-            );
+    // 執行完整「檢票 ➔ 亮票唱票(發聲) ➔ 複唱記票(持紅筆逐筆劃正字) ➔ 整票計票」四步驟演繹
+    triggerSingleCountingStep(forcedCandidate = null) {
+        if (this.isCountingStepRunning) {
+            this.stopCountingSequence();
         }
-        if (window.onCountingCallTick) {
-            window.onCountingCallTick(pick, this.tallyCounts);
+        const pick = forcedCandidate !== null
+            ? forcedCandidate
+            : (Math.random() < 0.88 ? Math.floor(Math.random() * 3) : 3);
+
+        this.isCountingStepRunning = true;
+        const nextCount = this.tallyCounts[pick] + 1;
+        const strokeGeo = this.getStrokeBoardGeometry(pick, nextCount);
+        const a = this.countingActors;
+
+        if (!window.gsap || !a || !a.inspectClerk) {
+            this.tallyCounts[pick] = nextCount;
+            this.updateTallyBoardCanvas(pick);
+            this.isCountingStepRunning = false;
+            if (window.onCountingCallTick) window.onCountingCallTick(pick, this.tallyCounts);
+            return pick;
         }
+
+        // 套用該候選人對應之擬真選舉票貼圖（含紅色ト形圈選章）
+        if (this.heldBallot && this.ballotMaterials[pick]) {
+            this.heldBallot.material = this.ballotMaterials[pick];
+            this.heldBallot.visible = true;
+            this.heldBallot.scale.set(1, 1, 1);
+        }
+
+        const iRig = a.inspectClerk.userData.rig;
+        const cRig = a.callerClerk.userData.rig;
+        const tRig = a.tallyClerk.userData.rig;
+        const sRig = a.sortClerk1.userData.rig;
+        const targetStack = this.sortStacks[pick] || this.sortStacks[0];
+
+        const strokeDriver = { p: 0 };
+        const tl = gsap.timeline({
+            onComplete: () => {
+                this.isCountingStepRunning = false;
+                this.countingTimeline = null;
+                if (this.tallyPenTipGlow) this.tallyPenTipGlow.visible = false;
+                if (this.simulatingFlow && this.mode === "counting") {
+                    this.callingTimer = 0.65;
+                }
+            }
+        });
+        this.countingTimeline = tl;
+
+        // =================================================================
+        // 階段 0：檢票員面向票匭、雙手逐張抽票並遞交給唱票員 (0.0s ~ 1.15s)
+        // =================================================================
+        tl.call(() => {
+            if (window.onCountingStageChange) {
+                window.onCountingStageChange(0, pick, this.tallyCounts, strokeGeo.strokeIndex);
+            }
+        }, [], 0);
+
+        tl.set(this.heldBallot.position, { x: 4.5, y: 1.05, z: -0.5 }, 0);
+        tl.set(this.heldBallot.rotation, { x: 0, y: 0, z: 0 }, 0);
+
+        // 檢票員轉向票匭伸手取票
+        tl.to(a.inspectClerk.rotation, { y: Math.PI * 0.45, duration: 0.25, ease: "power2.out" }, 0);
+        tl.to([iRig.leftArmPivot.rotation, iRig.rightArmPivot.rotation], { x: -1.15, duration: 0.28, ease: "power2.out" }, 0.05);
+        // 單張選票從票匭投入口垂直抽出
+        tl.to(this.heldBallot.position, { x: 4.35, y: 1.78, z: -0.5, duration: 0.35, ease: "back.out(1.2)" }, 0.28);
+        tl.to([iRig.leftArmPivot.rotation, iRig.rightArmPivot.rotation], { x: -1.85, duration: 0.32, ease: "power2.out" }, 0.28);
+        // 檢票員轉身遞交給唱票員
+        tl.to(a.inspectClerk.rotation, { y: -Math.PI * 0.42, duration: 0.35, ease: "power2.inOut" }, 0.65);
+        tl.to(this.heldBallot.position, { x: 1.5, y: 1.62, z: -0.42, duration: 0.42, ease: "power2.inOut" }, 0.68);
+        tl.to([iRig.leftArmPivot.rotation, iRig.rightArmPivot.rotation], { x: 0, duration: 0.35, ease: "power2.out" }, 0.95);
+
+        // =================================================================
+        // 階段 1：唱票員高舉選票面向參觀席左右展示 + 宏亮唱票發聲 (1.10s ~ 3.20s)
+        // =================================================================
+        tl.call(() => {
+            if (window.onCountingStageChange) {
+                window.onCountingStageChange(1, pick, this.tallyCounts, strokeGeo.strokeIndex);
+            }
+        }, [], 1.10);
+
+        // 唱票員雙手高舉選票展示（正面朝向 +Z 參觀席）
+        tl.to(a.callerClerk.rotation, { y: 0, duration: 0.22, ease: "power2.out" }, 1.10);
+        tl.to([cRig.leftArmPivot.rotation, cRig.rightArmPivot.rotation], { x: -2.25, duration: 0.3, ease: "back.out(1.3)" }, 1.10);
+        tl.to(this.heldBallot.position, { x: 1.5, y: 2.08, z: -0.32, duration: 0.3, ease: "back.out(1.3)" }, 1.10);
+        // 左右平穩展示，讓左右兩側參觀席與監察員皆能清楚核對圈選內容
+        tl.to(this.heldBallot.rotation, { y: -0.44, duration: 0.55, ease: "sine.inOut" }, 1.45);
+        tl.to(this.heldBallot.rotation, { y: 0.44, duration: 0.72, ease: "sine.inOut" }, 2.00);
+        tl.to(this.heldBallot.rotation, { y: 0, duration: 0.38, ease: "sine.out" }, 2.72);
+
+        // 監察員微微點頭檢視確認
+        if (a.callSup && a.callSup.userData.rig) {
+            tl.to(a.callSup.userData.rig.head.position, { y: "+=0.05", duration: 0.2, yoyo: true, repeat: 3 }, 1.65);
+        }
+
+        // =================================================================
+        // 階段 2：記票員走位高聲複唱 + 持紅筆貼牆即時一筆一劃畫出「正」字 (3.20s ~ 5.55s)
+        // =================================================================
+        const clerkTargetX = Math.max(-3.1, Math.min(3.1, strokeGeo.startWorld.x + 0.34));
+        // 預先讓記票員移步至對應候選人欄位前準備落筆
+        tl.to(a.tallyClerk.position, { x: clerkTargetX, z: -5.65, duration: 0.6, ease: "power2.inOut" }, 2.50);
+        tl.to(a.tallyClerk.rotation, { y: Math.PI, duration: 0.3, ease: "power2.out" }, 2.60);
+
+        tl.call(() => {
+            this.tallyCounts[pick] = nextCount;
+            if (this.tallyPenTipGlow) {
+                this.tallyPenTipGlow.position.copy(strokeGeo.startWorld);
+                this.tallyPenTipGlow.visible = true;
+            }
+            if (window.onCountingStageChange) {
+                window.onCountingStageChange(2, pick, this.tallyCounts, strokeGeo.strokeIndex);
+            }
+            if (window.onCountingCallTick) {
+                window.onCountingCallTick(pick, this.tallyCounts);
+            }
+        }, [], 3.20);
+
+        // 記票員舉起握著紅色麥克筆的右手落筆，沿該筆劃由起點描繪至終點
+        tl.to(tRig.rightArmPivot.rotation, { x: -1.95, z: -0.15, duration: 0.24, ease: "power2.out" }, 3.20);
+        tl.to(strokeDriver, {
+            p: 1,
+            duration: 1.25,
+            ease: "power1.inOut",
+            onUpdate: () => {
+                this.updateTallyBoardCanvas(pick, { candidateIdx: pick, progress: strokeDriver.p });
+                if (this.tallyPenTipGlow) {
+                    this.tallyPenTipGlow.position.lerpVectors(strokeGeo.startWorld, strokeGeo.endWorld, strokeDriver.p);
+                }
+                // 記票員手臂隨筆畫水平/垂直微動，呈現真實書寫手感
+                const dx = strokeGeo.endWorld.x - strokeGeo.startWorld.x;
+                const dy = strokeGeo.endWorld.y - strokeGeo.startWorld.y;
+                tRig.rightArmPivot.rotation.z = -0.15 - dx * strokeDriver.p * 0.55;
+                tRig.rightArmPivot.rotation.x = -1.95 - dy * strokeDriver.p * 0.45;
+
+                if (window.onCountingStrokeProgress) {
+                    window.onCountingStrokeProgress(pick, strokeGeo.strokeIndex, strokeDriver.p, this.tallyCounts[pick]);
+                }
+            }
+        }, 3.45);
+
+        // 畫完收回手臂
+        tl.to(tRig.rightArmPivot.rotation, { x: 0, z: 0, duration: 0.38, ease: "power2.out" }, 4.80);
+        tl.call(() => {
+            this.updateTallyBoardCanvas(pick, null);
+            if (this.tallyPenTipGlow) this.tallyPenTipGlow.visible = false;
+        }, [], 4.88);
+
+        // =================================================================
+        // 階段 3：整票計票員接票分類疊放（每 100 張成 1 疊） (5.55s ~ 6.45s)
+        // =================================================================
+        tl.call(() => {
+            if (window.onCountingStageChange) {
+                window.onCountingStageChange(3, pick, this.tallyCounts, strokeGeo.strokeIndex);
+            }
+        }, [], 5.55);
+
+        // 唱票員放低手臂並將選票遞送至左側整票桌對應候選人票疊
+        tl.to([cRig.leftArmPivot.rotation, cRig.rightArmPivot.rotation], { x: -0.7, duration: 0.3, ease: "power2.out" }, 5.55);
+        tl.to(this.heldBallot.position, {
+            x: targetStack.position.x,
+            y: targetStack.position.y + 0.14,
+            z: targetStack.position.z,
+            duration: 0.52,
+            ease: "power2.inOut"
+        }, 5.58);
+        tl.to(this.heldBallot.rotation, { x: -Math.PI / 2, y: 0.35, duration: 0.45, ease: "power2.out" }, 5.64);
+
+        // 整票員雙手微動收攏，對應分類票疊輕微彈跳並加高
+        if (sRig) {
+            tl.to([sRig.leftArmPivot.rotation, sRig.rightArmPivot.rotation], { x: -0.9, duration: 0.25, yoyo: true, repeat: 1 }, 5.95);
+        }
+        tl.to(targetStack.scale, { y: Math.min(2.6, 1 + this.tallyCounts[pick] * 0.03), duration: 0.25, ease: "back.out(2)" }, 6.05);
+        tl.to([cRig.leftArmPivot.rotation, cRig.rightArmPivot.rotation], { x: 0, duration: 0.3, ease: "power2.out" }, 6.10);
+
         return pick;
     }
 
@@ -1489,6 +2203,41 @@ class PollingStation3D {
         const dom = this.renderer.domElement;
         dom.addEventListener("pointerdown", (e) => {
             this.pointerDownPos.set(e.clientX, e.clientY);
+        });
+
+        // 3D 空間滑鼠懸停回饋（節流偵測，提升互動直覺與手感）
+        dom.addEventListener("pointermove", (e) => {
+            const now = performance.now();
+            if (now - this._lastHoverCheck < 70) return;
+            this._lastHoverCheck = now;
+
+            const rect = dom.getBoundingClientRect();
+            this.mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+            this.mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+            this.raycaster.setFromCamera(this.mouse, this.camera);
+            const activeMeshes = this.interactables.filter(m => {
+                const entry = this.stationGroups.get(m.userData.stationId);
+                return entry && entry.mode === this.mode;
+            });
+
+            const intersects = this.raycaster.intersectObjects(activeMeshes, true);
+            const hitId = intersects.length > 0 ? intersects[0].object.userData.stationId : null;
+
+            if (hitId !== this._hoveredStationId) {
+                if (this._hoveredStationId) {
+                    const prevEl = this.labelElements.get(this._hoveredStationId);
+                    if (prevEl) prevEl.classList.remove("hover-linked");
+                }
+                this._hoveredStationId = hitId;
+                if (hitId) {
+                    const nextEl = this.labelElements.get(hitId);
+                    if (nextEl) nextEl.classList.add("hover-linked");
+                    this.container.style.cursor = "pointer";
+                } else {
+                    this.container.style.cursor = "";
+                }
+            }
         });
 
         dom.addEventListener("pointerup", (e) => {
@@ -1521,6 +2270,7 @@ class PollingStation3D {
     }
 
     updateLabelsProjection() {
+        if (!this.labelsVisible) return;
         const width = this.container.clientWidth;
         const height = this.container.clientHeight;
         const list = this.mode === "polling"
@@ -1531,35 +2281,72 @@ class PollingStation3D {
             const el = this.labelElements.get(st.id);
             if (!el) return;
 
-            const vec = new THREE.Vector3(st.position.x, st.position.y + 0.9, st.position.z);
-            vec.project(this.camera);
+            this._projVec.set(st.position.x, st.position.y + 0.9, st.position.z);
+            this._projVec.project(this.camera);
 
-            if (vec.z > 1) {
+            if (this._projVec.z > 1) {
                 el.style.opacity = "0";
                 el.style.pointerEvents = "none";
                 return;
             }
 
-            const x = (vec.x * 0.5 + 0.5) * width;
-            const y = (-(vec.y * 0.5) + 0.5) * height;
+            const rawX = (this._projVec.x * 0.5 + 0.5) * width;
+            const rawY = (-(this._projVec.y * 0.5) + 0.5) * height;
+            const halfW = (el.offsetWidth || 120) * 0.5;
+            const x = Math.round(Math.max(halfW + 12, Math.min(width - halfW - 12, rawX)));
+            const y = Math.round(Math.max(50, Math.min(height - 72, rawY)));
             el.style.opacity = "1";
             el.style.pointerEvents = "auto";
-            el.style.transform = `translate(-50%, -100%) translate(${x}px, ${y}px)`;
+            el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, -100%)`;
         });
     }
 
     animate() {
         requestAnimationFrame(() => this.animate());
 
-        const delta = this.clock.getDelta();
+        const delta = Math.min(this.clock.getDelta(), 0.1);
         const elapsed = this.clock.getElapsedTime();
 
         this.controls.update();
 
-        // 選中光環脈衝動畫
-        if (this.highlightRing.visible) {
-            const scale = 1 + Math.sin(elapsed * 4) * 0.08;
-            this.highlightRing.scale.set(scale, 1, scale);
+        // 第一人稱視角自由步行控制（WASD 平滑移動＋室內防穿牆邊界保護）
+        if (this.firstPersonMode && !(this.simulatingFlow && this.mode === "polling")) {
+            const moveF = (this.fpvKeys.w ? 1 : 0) - (this.fpvKeys.s ? 1 : 0);
+            const moveR = (this.fpvKeys.d ? 1 : 0) - (this.fpvKeys.a ? 1 : 0);
+            if (moveF !== 0 || moveR !== 0) {
+                this.camera.getWorldDirection(this._fpvForward);
+                this._fpvForward.y = 0;
+                if (this._fpvForward.lengthSq() > 0.0001) {
+                    this._fpvForward.normalize();
+                }
+                this._fpvRight.crossVectors(this._fpvForward, this._fpvUp).normalize();
+
+                this._fpvMove.set(0, 0, 0);
+                this._fpvMove.addScaledVector(this._fpvForward, moveF);
+                this._fpvMove.addScaledVector(this._fpvRight, moveR);
+                if (this._fpvMove.lengthSq() > 0) {
+                    this._fpvMove.normalize().multiplyScalar(delta * 4.2);
+                    const nextX = Math.max(-9.3, Math.min(9.3, this.camera.position.x + this._fpvMove.x));
+                    const nextZ = Math.max(-6.2, Math.min(9.6, this.camera.position.z + this._fpvMove.z));
+                    const dx = nextX - this.camera.position.x;
+                    const dz = nextZ - this.camera.position.z;
+                    this.camera.position.x = nextX;
+                    this.camera.position.z = nextZ;
+                    this.controls.target.x += dx;
+                    this.controls.target.z += dz;
+                }
+            }
+        }
+
+        // 雙層科技感高亮光環脈衝與水波擴散動畫
+        if (this.highlightGroup.visible) {
+            const innerScale = 1 + Math.sin(elapsed * 3.8) * 0.06;
+            this.highlightRing.scale.set(innerScale, 1, innerScale);
+
+            const wave = (elapsed * 0.65) % 1;
+            const outerScale = 1.0 + wave * 0.55;
+            this.highlightOuterRing.scale.set(outerScale, 1, outerScale);
+            this.highlightOuterRing.material.opacity = (1 - wave) * 0.55;
         }
 
         // 3D 角色輕微呼吸律動
@@ -1570,16 +2357,8 @@ class PollingStation3D {
         // 動態模擬：投票人動線 / 開票唱票
         if (this.simulatingFlow) {
             if (this.mode === "polling" && this.simVoter) {
-                this.voterSimProgress = (this.voterSimProgress + delta * 0.16) % 1;
-                const waypoints = [
-                    new THREE.Vector3(-6.6, 0, 8.2), // 1. 入口進入
-                    new THREE.Vector3(-6.4, 0, 6.2), // 2. 查驗身分證 & 放手機
-                    new THREE.Vector3(-4.6, 0, 1.4), // 3. 領票處簽章領票
-                    new THREE.Vector3(-0.2, 0, -2.1), // 4. 2m~2.5m 等候線
-                    new THREE.Vector3(0.0, 0, -4.6), // 5. 圈票處遮屏圈票
-                    new THREE.Vector3(5.4, 0, -0.8), // 6. 投票匭投票
-                    new THREE.Vector3(6.6, 0, 8.2)   // 7. 出口離開
-                ];
+                this.voterSimProgress = (this.voterSimProgress + delta * 0.145) % 1;
+                const waypoints = this._voterWaypoints;
                 const totalSegs = waypoints.length - 1;
                 const scaled = this.voterSimProgress * totalSegs;
                 const idx = Math.floor(scaled);
@@ -1589,19 +2368,45 @@ class PollingStation3D {
                 this.simVoter.position.lerpVectors(p1, p2, t);
                 this.simVoter.lookAt(p2.x, this.simVoter.position.y, p2.z);
 
+                // 若處於第一人稱視角＋模擬投票動線，攝影機直接化身選舉人雙眼沉浸導覽！
+                if (this.firstPersonMode) {
+                    this.simVoter.visible = false;
+                    const eyeY = 1.65 + Math.sin(elapsed * 8.5) * 0.035; // 細微步行起伏感
+                    this.camera.position.set(this.simVoter.position.x, eyeY, this.simVoter.position.z);
+                    this._fpvForward.subVectors(p2, p1);
+                    this._fpvForward.y = 0;
+                    if (this._fpvForward.lengthSq() > 0.0001) {
+                        this._fpvForward.normalize();
+                        this.controls.target.set(
+                            this.simVoter.position.x + this._fpvForward.x * 0.16,
+                            eyeY - 0.02,
+                            this.simVoter.position.z + this._fpvForward.z * 0.16
+                        );
+                    }
+                } else {
+                    this.simVoter.visible = true;
+                }
+
+                // 回報當前模擬選舉人所處階段給介面 HUD
+                if (idx !== this.lastVoterStage) {
+                    this.lastVoterStage = idx;
+                    if (window.onVoterSimStage) {
+                        window.onVoterSimStage(idx);
+                    }
+                }
+
                 // 模擬選舉人進出圈票處時自動掀開與放下遮簾
                 const shouldLift = (idx === 3 && t > 0.55) || (idx === 4 && t < 0.45);
                 if (shouldLift !== this.curtainsOpen) {
                     this.toggleBoothCurtains(shouldLift);
                 }
             } else if (this.mode === "counting") {
-                this.callingTimer += delta;
-                if (this.heldBallot) {
-                    this.heldBallot.position.y = 1.5 + Math.sin(elapsed * 6) * 0.12;
-                }
-                if (this.callingTimer > 4.2) {
-                    this.callingTimer = 0;
-                    this.triggerSingleCountingStep();
+                const isSpeaking = ("speechSynthesis" in window) && window.speechSynthesis.speaking;
+                if (!this.isCountingStepRunning && !isSpeaking) {
+                    this.callingTimer -= delta;
+                    if (this.callingTimer <= 0) {
+                        this.triggerSingleCountingStep();
+                    }
                 }
             }
         }
