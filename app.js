@@ -22,14 +22,16 @@ document.addEventListener("DOMContentLoaded", () => {
         { label: "無效票認定", color: "#f43f5e" }
     ];
 
-    // 投票動線模擬 6 階段即時教學提示
+    // 投票動線模擬 8 階段即時教學提示（含圈票處低頭蓋下「ト」字圈選章特寫）
     const VOTER_SIM_STAGES = [
-        "【階段 1 / 6】由單向入口處進入投票所，提醒關閉手機電源或暫放手機籃",
-        "【階段 2 / 6】查驗身分證管理員核對國民身分證容貌、年齡與服飾規範",
-        "【階段 3 / 6】領票處查對選舉人名冊，簽名或蓋章（按指印須雙人證明）領票",
-        "【階段 4 / 6】於圈票處前方 2m ~ 2.5m 等候線排隊等候，維護投票秘密",
-        "【階段 5 / 6】進入秘密遮簾圈票處，使用選委會圈選工具秘密圈選（嚴禁亮票）",
-        "【階段 6 / 6】將選票摺疊投入對應顏色票匭，依單向動線由出口處離開"
+        "【階段 1 / 8】由單向入口處緩步進入，提醒關閉手機電源或暫放手機籃",
+        "【階段 2 / 8】停步查驗身分證：核對國民身分證容貌、法定年齡與服飾規範",
+        "【階段 3 / 8】領票處查對選舉人名冊，簽名或蓋章（按指印須雙人證明）領取選票",
+        "【階段 4 / 8】於圈票處前方 2m ~ 2.5m 等候線排隊等候，維護投票秘密",
+        "【階段 5 / 8】掀開秘密圈票遮簾，步入圈票處遮屏站定",
+        "【階段 6 / 8】低頭拿起中選會圈選工具沾紅印泥，穩穩蓋下「ト」字圈選章！",
+        "【階段 7 / 8】將圈選後之選票摺疊（嚴禁亮票），投入對應顏色投票匭",
+        "【階段 8 / 8】完成神聖投票，依單向動線由出口處離場"
     ];
 
     // 取得當前模式的導覽站點陣列
@@ -45,7 +47,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     // =========================================================================
-    // 唱票(男聲)與記票(女聲) Web Speech API 零卡頓雙聲道語音系統
+    // 唱票(男聲)與記票(女聲) Web Speech API 100% 必出聲雙聲道語音系統
     // =========================================================================
     let cachedMaleVoice = null;
     let cachedFemaleVoice = null;
@@ -58,30 +60,25 @@ document.addEventListener("DOMContentLoaded", () => {
         const voices = window.speechSynthesis.getVoices();
         if (!voices || voices.length === 0) return;
 
-        const twVoices = voices.filter(v => v.lang === "zh-TW" || v.lang === "zh_TW");
-        const zhVoices = twVoices.length > 0
-            ? twVoices
-            : voices.filter(v => v.lang.toLowerCase().startsWith("zh"));
+        // 僅優先選用本機離線可靠之 zh-TW 語音（避免雲端語音在部分環境靜默無聲）
+        const localTw = voices.filter(v => (v.lang === "zh-TW" || v.lang === "zh_TW") && v.localService);
+        const allTw = voices.filter(v => v.lang === "zh-TW" || v.lang === "zh_TW");
+        const localZh = voices.filter(v => v.lang.toLowerCase().startsWith("zh") && v.localService);
+        const pool = localTw.length > 0 ? localTw : (localZh.length > 0 ? localZh : allTw);
 
-        if (zhVoices.length === 0) return;
+        if (pool.length === 0) return;
 
         const malePattern = /zhiwei|yunjhe|yunxi|yunjian|kangkang|male|男/i;
-        const femalePattern = /hsiaochen|hsiaoyu|hanhan|yating|meijia|ting-?ting|xiaoxiao|female|女|google/i;
+        const femalePattern = /hsiaochen|hsiaoyu|hanhan|yating|meijia|ting-?ting|xiaoxiao|female|女/i;
 
-        // 優先找本地端或高自然度台灣男聲與女聲
-        cachedMaleVoice =
-            zhVoices.find(v => malePattern.test(v.name) && v.localService) ||
-            zhVoices.find(v => malePattern.test(v.name)) ||
-            null;
+        cachedMaleVoice = pool.find(v => malePattern.test(v.name)) || null;
+        cachedFemaleVoice = pool.find(v => femalePattern.test(v.name) && v !== cachedMaleVoice) || null;
 
-        cachedFemaleVoice =
-            zhVoices.find(v => femalePattern.test(v.name) && v.localService && v !== cachedMaleVoice) ||
-            zhVoices.find(v => femalePattern.test(v.name) && v !== cachedMaleVoice) ||
-            zhVoices.find(v => v !== cachedMaleVoice) ||
-            zhVoices[0];
-
+        if (!cachedFemaleVoice) {
+            cachedFemaleVoice = pool.find(v => v !== cachedMaleVoice) || pool[0];
+        }
         if (!cachedMaleVoice) {
-            cachedMaleVoice = zhVoices.find(v => v !== cachedFemaleVoice) || cachedFemaleVoice;
+            cachedMaleVoice = pool.find(v => v !== cachedFemaleVoice) || cachedFemaleVoice;
         }
 
         hasDistinctGenderVoices = Boolean(
@@ -98,6 +95,23 @@ document.addEventListener("DOMContentLoaded", () => {
         };
     }
 
+    // 於使用者點擊同步堆疊內解鎖瀏覽器語音引擎，徹底避免非同步呼叫被靜音
+    function unlockSpeechEngine() {
+        if (!("speechSynthesis" in window)) return;
+        const synth = window.speechSynthesis;
+        if (synth.paused) synth.resume();
+        resolveGenderVoices();
+        try {
+            const silent = new SpeechSynthesisUtterance(" ");
+            silent.lang = "zh-TW";
+            silent.volume = 0;
+            silent.rate = 2.0;
+            synth.speak(silent);
+        } catch (_) {
+            // 忽略瀏覽器個別限制
+        }
+    }
+
     function stopSpeech() {
         if (pendingSpeakTimer) {
             clearTimeout(pendingSpeakTimer);
@@ -110,49 +124,95 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     /**
-     * 安全發聲函式：支援男女雙聲道，並避開 Chromium cancel()+speak() 卡死 Bug
+     * 安全發聲函式：支援男女雙聲道＋onDone 精準回呼（確保唱票唸完瞬間才啟動記票劃記！）
      */
-    function safeSpeak(text, { gender = "male", rate = 1.05, interrupt = false } = {}) {
-        if (!voiceEnabled || !("speechSynthesis" in window)) return;
+    function safeSpeak(text, { gender = "male", rate = 1.12, interrupt = false, onDone = null } = {}) {
+        let doneCalled = false;
+        const notifyDone = () => {
+            if (doneCalled) return;
+            doneCalled = true;
+            if (typeof onDone === "function") onDone();
+        };
+
+        if (!voiceEnabled || !("speechSynthesis" in window)) {
+            setTimeout(notifyDone, 1350);
+            return;
+        }
         const synth = window.speechSynthesis;
         if (!cachedMaleVoice || !cachedFemaleVoice) {
             resolveGenderVoices();
         }
 
-        const doSpeak = () => {
-            if (!voiceEnabled) return;
+        // 保險計時器：避免極端瀏覽器情境漏發 onend 導致卡住
+        const safetyTimer = setTimeout(notifyDone, 3600);
+
+        const fireUtterance = (useCustomVoice) => {
+            if (!voiceEnabled) {
+                clearTimeout(safetyTimer);
+                notifyDone();
+                return;
+            }
             if (synth.paused) synth.resume();
+
             const utter = new SpeechSynthesisUtterance(text);
             utter.lang = "zh-TW";
 
+            if (useCustomVoice) {
+                if (gender === "male" && cachedMaleVoice) utter.voice = cachedMaleVoice;
+                if (gender === "female" && cachedFemaleVoice) utter.voice = cachedFemaleVoice;
+            }
+
             if (gender === "male") {
-                if (cachedMaleVoice) utter.voice = cachedMaleVoice;
-                utter.pitch = hasDistinctGenderVoices ? 0.96 : 0.74;
+                utter.pitch = (useCustomVoice && hasDistinctGenderVoices) ? 0.94 : 0.72;
             } else {
-                if (cachedFemaleVoice) utter.voice = cachedFemaleVoice;
-                utter.pitch = hasDistinctGenderVoices ? 1.06 : 1.24;
+                utter.pitch = (useCustomVoice && hasDistinctGenderVoices) ? 1.08 : 1.26;
             }
             utter.rate = rate;
             utter.volume = 1.0;
 
+            let started = false;
             activeUtterances.push(utter);
             const cleanup = () => {
                 const idx = activeUtterances.indexOf(utter);
                 if (idx !== -1) activeUtterances.splice(idx, 1);
             };
-            utter.onend = cleanup;
-            utter.onerror = cleanup;
+            utter.onstart = () => { started = true; };
+            utter.onend = () => {
+                cleanup();
+                clearTimeout(safetyTimer);
+                notifyDone();
+            };
+            utter.onerror = () => {
+                cleanup();
+                if (useCustomVoice && !started) {
+                    fireUtterance(false);
+                } else {
+                    clearTimeout(safetyTimer);
+                    notifyDone();
+                }
+            };
+
             synth.speak(utter);
+
+            // 若 450ms 內尚未開始發聲且目前無其他語音佔用，自動以系統預設語音補發
+            if (useCustomVoice) {
+                setTimeout(() => {
+                    if (!started && voiceEnabled && !synth.speaking) {
+                        cleanup();
+                        fireUtterance(false);
+                    }
+                }, 450);
+            }
         };
 
         if (interrupt && (synth.speaking || synth.pending)) {
             stopSpeech();
             pendingSpeakTimer = setTimeout(() => {
                 pendingSpeakTimer = null;
-                doSpeak();
-            }, 65);
+                fireUtterance(true);
+            }, 60);
         } else {
-            doSpeak();
+            fireUtterance(true);
         }
     }
 
@@ -166,27 +226,27 @@ document.addEventListener("DOMContentLoaded", () => {
     ];
 
     /**
-     * 階段 1 語音：唱票員（男聲）直接俐落喊出「幾號 XXX 一票」
+     * 階段 1 語音：唱票員（男聲）喊出「幾號 XXX 一票」，唸完立即觸發 onDone 啟動記票複誦＋劃記
      */
-    function speakCallerVoice(candidateIdx) {
+    function speakCallerVoice(candidateIdx, onDone) {
         if (candidateIdx === 3) {
-            safeSpeak("無效票，一票！", { gender: "male", rate: 1.04, interrupt: false });
+            safeSpeak("無效票，一票！", { gender: "male", rate: 1.12, interrupt: false, onDone });
             return;
         }
         const candNames = ["一號，快樂鯉魚", "二號，秋老虎", "三號，公民神"];
-        safeSpeak(`${candNames[candidateIdx]}，一票！`, { gender: "male", rate: 1.04, interrupt: false });
+        safeSpeak(`${candNames[candidateIdx]}，一票！`, { gender: "male", rate: 1.12, interrupt: false, onDone });
     }
 
     /**
-     * 階段 2 語音：記票員（女聲）直接俐落複唱「幾號 XXX 一票」並劃記正字
+     * 階段 2 語音：記票員（女聲）立刻接著念「幾號 XXX 一票」，同時邊念邊劃記正字
      */
     function speakTallyVoice(candidateIdx) {
         if (candidateIdx === 3) {
-            safeSpeak("無效票，一票！", { gender: "female", rate: 1.08, interrupt: false });
+            safeSpeak("無效票，一票！", { gender: "female", rate: 1.15, interrupt: false });
             return;
         }
         const candNames = ["一號，快樂鯉魚", "二號，秋老虎", "三號，公民神"];
-        safeSpeak(`${candNames[candidateIdx]}，一票！`, { gender: "female", rate: 1.08, interrupt: false });
+        safeSpeak(`${candNames[candidateIdx]}，一票！`, { gender: "female", rate: 1.15, interrupt: false });
     }
 
     // =========================================================================
@@ -214,6 +274,36 @@ document.addEventListener("DOMContentLoaded", () => {
             setTimeout(() => {
                 loaderEl.classList.add("fade-out");
             }, 320);
+        });
+    }
+
+    // =========================================================================
+    // 明暗雙主題切換（深海夜空版 / 淺色明亮簡報版，含 3D 場景光影同步與記憶）
+    // =========================================================================
+    const btnThemeToggle = document.getElementById("btn-theme-toggle");
+    const themeToggleIcon = document.getElementById("theme-toggle-icon");
+    const themeToggleLabel = document.getElementById("theme-toggle-label");
+    let currentTheme = localStorage.getItem("polling_theme") || "dark";
+
+    function applyTheme(theme) {
+        currentTheme = theme === "light" ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", currentTheme);
+        localStorage.setItem("polling_theme", currentTheme);
+        if (themeToggleIcon) {
+            themeToggleIcon.className = currentTheme === "light" ? "fa-solid fa-moon" : "fa-solid fa-sun";
+        }
+        if (themeToggleLabel) {
+            themeToggleLabel.textContent = currentTheme === "light" ? "深色版" : "淺色版";
+        }
+        if (viewer3D && typeof viewer3D.setTheme === "function") {
+            viewer3D.setTheme(currentTheme);
+        }
+    }
+
+    applyTheme(currentTheme);
+    if (btnThemeToggle) {
+        btnThemeToggle.addEventListener("click", () => {
+            applyTheme(currentTheme === "dark" ? "light" : "dark");
         });
     }
 
@@ -622,6 +712,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // 啟動 / 停止動態模擬
     function handleToggleSimulation() {
+        if (currentMode === "counting" && !viewer3D.simulatingFlow) {
+            unlockSpeechEngine();
+        }
         const active = viewer3D.toggleSimulation();
         updateSimButtonUI(active);
         if (!active) {
@@ -661,6 +754,7 @@ document.addEventListener("DOMContentLoaded", () => {
             voiceEnabled = true;
             updateVoiceToggleUI();
         }
+        unlockSpeechEngine();
         if (currentMode !== "counting") {
             switchSceneMode("counting");
         }
@@ -690,8 +784,8 @@ document.addEventListener("DOMContentLoaded", () => {
         updateVoiceToggleUI();
     });
 
-    // 四步驟開票流水線即時回呼（精準同步 3D 肢體動作、語音唸出與 HUD 指示燈）
-    window.onCountingStageChange = (stageIdx, candidateIdx, counts, strokeIdx) => {
+    // 四步驟開票流水線即時回呼（事件驅動：唱票男聲唸完瞬間才啟動記票女聲複誦＋紅筆劃記）
+    window.onCountingStageChange = (stageIdx, candidateIdx, counts, strokeIdx, onCallerDone) => {
         updateCountingPipelineUI(stageIdx);
         countingToast.classList.remove("toast-voter");
         countingToast.classList.remove("hidden");
@@ -709,7 +803,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 : `【② 唱票（男聲）】「${candLabel}，一票！」（高舉選票面向參觀席左右展示）`;
             if (zhengZoomTarget) zhengZoomTarget.textContent = `唱票：${candLabel}`;
             if (zhengZoomStroke) zhengZoomStroke.textContent = "面向參觀席高舉展示並高聲唱呼";
-            speakCallerVoice(candidateIdx);
+            speakCallerVoice(candidateIdx, onCallerDone);
         } else if (stageIdx === 2) {
             countingToastIcon.className = "fa-solid fa-pen-nib";
             const strokeName = ZHENG_STROKE_LABELS[strokeIdx] || "";
